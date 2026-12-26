@@ -1,0 +1,50 @@
+name: Record verified macOS test release
+
+on:
+  push:
+    branches: [release-metadata-20261227]
+    paths: [.github/workflows/record-test-release.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  update-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: test-macos-51961344549-1
+      EXPECTED_COMMIT: d23caa5332f1f70f485cdcd239e1659e1796ed44
+      EXPECTED_DIGEST: sha256:25bffa0121e631b37279954b774623e923d91e79c312a4a368dd43a5314e1a9f
+    steps:
+      - name: Verify and annotate the exact tested build without replacing artifacts
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > /tmp/release.json
+          jq -e --arg commit "$EXPECTED_COMMIT" --arg digest "$EXPECTED_DIGEST" '
+            .target_commitish == $commit and .draft == false and .prerelease == true
+            and ([.assets[] | select(.name == "iap2loc-mac-test-arm64.dmg" and .digest == $digest and .state == "uploaded")] | length == 1)
+          ' /tmp/release.json >/dev/null
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "iap2loc-mac 0.1.1 — 蓝牙与 iAP2 实机验证版 (Apple Silicon)" \
+            --notes-file - <<'NOTES'
+          ## 已通过蓝牙与 iAP2 实机验证的测试版（2026-12-27）
+
+          此 Release 保留第六轮实机测试使用的原始 DMG 和源码提交，不重新编译或替换资产。仅发布为测试版；**未包含 MFi 证书或私钥，完整认证及定位功能尚未验证。**
+
+          - Apple Silicon Mac mini / macOS 26.6.2 (25G83)
+          - iPhone SE3 / iOS 26.3、主 iPhone / iOS 27.3：正常双端配对、RFCOMM channel 1、iAP2 握手、IdentificationAccepted、收到 MFi 证书请求均通过。
+          - SE3 拔除 USB 后无线重连通过，主 iPhone 无线重连尚未单独验证。
+          - 设备识别、失败历史清理、并发连接防重已通过。
+          - MFi 认证和实际位置修改未测试，需获授权的本地身份。
+          - App 0.1.1，源码 d23caa5；主分支此后的小型冷启动诊断修正与文档更新未包含在此已实测 DMG。
+
+          ## 安装
+          下载 iap2loc-mac-test-arm64.dmg（Apple Silicon），退出其他 iap2loc 实例并安装。保留正常蓝牙配对记录。首次配对时在 iPhone 解锁并打开系统蓝牙设置的情况下，由用户核对两端数字码再确认。
+
+          私有仓库资产需登录 GitHub。SHA256SUMS 可用于校验。DMG 为 ad-hoc 签名、未公证。
+
+          详见 [第六轮验收报告](https://github.com/instaer/iap2loc-mac/issues/1#issuecomment-8097944722)。
+          NOTES
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '{name,html_url,published_at,prerelease,assets:[.assets[]|{name,digest}]}'
