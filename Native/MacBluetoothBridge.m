@@ -161,6 +161,9 @@ static void *bt_thread(void *opaque) {
         __block NSString *address = [NSString stringWithUTF8String:ctx->address];
 
         on_main(^{
+            // Load the system pairing records even for direct CLI callers,
+            // which may not have opened the device-list page first.
+            (void)[IOBluetoothDevice pairedDevices];
             device = [IOBluetoothDevice deviceWithAddressString:address];
             paired = device ? [device isPaired] : NO;
             basebandConnected = device ? [device isConnected] : NO;

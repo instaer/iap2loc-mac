@@ -116,10 +116,13 @@ int main(int argc, const char *argv[]) {
         if ([hex length] != 12 || [hex rangeOfCharacterFromSet:invalid].location != NSNotFound) {
             puts("error=invalid_address"); return 2;
         }
+        // On macOS 26.6.2 the cold-start object can report unpaired until
+        // IOBluetooth has loaded the system paired-device enumeration.
+        NSArray *pairedDevices = [IOBluetoothDevice pairedDevices];
+        printf("phase=initialize_paired_devices count=%lu\n", (unsigned long)[pairedDevices count]);
         IOBluetoothDevice *device = [IOBluetoothDevice deviceWithAddressString:address];
-        if (!device || ![device isPaired]) {
-            puts("error=not_paired_or_unavailable"); return 3;
-        }
+        if (!device) { puts("error=device_object_unavailable"); return 3; }
+        if (![device isPaired]) { puts("error=device_not_paired_after_enumeration"); return 3; }
         IOBluetoothSDPUUID *uuid = [IOBluetoothSDPUUID uuidWithBytes:kIap2Uuid length:16];
         if (!uuid) { puts("error=invalid_uuid"); return 3; }
         ProbeDelegate *delegate = [[ProbeDelegate alloc] init];
