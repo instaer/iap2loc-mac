@@ -19,7 +19,7 @@ static double now_sec(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
-static const char *yn(BOOL value) { return value ? "true" : "false"; }
+static const char *flag_text(BOOL value) { return value ? "true" : "false"; }
 
 @interface ProbeDelegate : NSObject <IOBluetoothRFCOMMChannelDelegate>
 @property(atomic) BOOL aclDone;
@@ -48,7 +48,7 @@ static const char *yn(BOOL value) { return value ? "true" : "false"; }
     self.rfcommStatus = status;
     self.rfcommDone = YES;
     printf("event=rfcomm_complete status=0x%08x isOpen=%s\n",
-           (unsigned)status, yn([channel isOpen]));
+           (unsigned)status, flag_text([channel isOpen]));
 }
 - (void)rfcommChannelClosed:(IOBluetoothRFCOMMChannel *)channel {
     (void)channel;
@@ -85,7 +85,7 @@ static int read_channel(IOBluetoothDevice *device, IOBluetoothSDPUUID *uuid, con
     NSDate *updated = [device getLastServicesUpdate];
     double age = updated ? MAX(0.0, -[updated timeIntervalSinceNow]) : -1.0;
     printf("phase=%s iap2_record=%s channel_status=0x%08x channel=%u handle_status=0x%08x handle=0x%08x cache_age_s=%.2f\n",
-           phase, yn(record != nil), (unsigned)channelStatus, (unsigned)channel,
+           phase, flag_text(record != nil), (unsigned)channelStatus, (unsigned)channel,
            (unsigned)handleStatus, (unsigned)handle, age);
     return channelStatus == kIOReturnSuccess && channel >= 1 && channel <= 30 ? (int)channel : 0;
 }
@@ -123,7 +123,7 @@ int main(int argc, const char *argv[]) {
         IOBluetoothSDPUUID *uuid = [IOBluetoothSDPUUID uuidWithBytes:kIap2Uuid length:16];
         if (!uuid) { puts("error=invalid_uuid"); return 3; }
         ProbeDelegate *delegate = [[ProbeDelegate alloc] init];
-        printf("mode=%s paired=true initial_acl=%s\n", argv[1], yn([device isConnected]));
+        printf("mode=%s paired=true initial_acl=%s\n", argv[1], flag_text([device isConnected]));
         int channelID = read_channel(device, uuid, "cache_before");
 
         if (fresh) {
@@ -138,8 +138,8 @@ int main(int argc, const char *argv[]) {
                     });
                 }
                 printf("phase=acl_end callback=%s callback_status=0x%08x isConnected=%s elapsed_s=%.2f\n",
-                       yn(delegate.aclDone), (unsigned)delegate.aclStatus,
-                       yn([device isConnected]), now_sec() - started);
+                       flag_text(delegate.aclDone), (unsigned)delegate.aclStatus,
+                       flag_text([device isConnected]), now_sec() - started);
             }
             double queryStarted = now_sec();
             IOReturn start = [device performSDPQuery:delegate uuids:@[uuid]];
@@ -147,8 +147,8 @@ int main(int argc, const char *argv[]) {
             if (start == kIOReturnSuccess)
                 pump_until(queryStarted + 15.0, ^BOOL { return delegate.sdpDone; });
             printf("phase=sdp_end callback=%s callback_status=0x%08x isConnected=%s elapsed_s=%.2f\n",
-                   yn(delegate.sdpDone), (unsigned)delegate.sdpStatus,
-                   yn([device isConnected]), now_sec() - queryStarted);
+                   flag_text(delegate.sdpDone), (unsigned)delegate.sdpStatus,
+                   flag_text([device isConnected]), now_sec() - queryStarted);
             channelID = read_channel(device, uuid, "cache_after_query");
             // Do not silently fall back to stale SDP in a fresh-query trial.
             if (start != kIOReturnSuccess || !delegate.sdpDone ||
@@ -169,7 +169,7 @@ int main(int argc, const char *argv[]) {
             ? [device openRFCOMMChannelSync:&channel withChannelID:(BluetoothRFCOMMChannelID)channelID delegate:delegate]
             : [device openRFCOMMChannelAsync:&channel withChannelID:(BluetoothRFCOMMChannelID)channelID delegate:delegate];
         printf("phase=rfcomm_return status=0x%08x channel_object=%s elapsed_s=%.2f\n",
-               (unsigned)openStatus, yn(channel != nil), now_sec() - openedAt);
+               (unsigned)openStatus, flag_text(channel != nil), now_sec() - openedAt);
         if (!sync && openStatus == kIOReturnSuccess) {
             IOBluetoothRFCOMMChannel *observed = channel;
             pump_until(openedAt + 40.0, ^BOOL {
@@ -179,8 +179,8 @@ int main(int argc, const char *argv[]) {
         BOOL opened = openStatus == kIOReturnSuccess && [channel isOpen] &&
                      (!delegate.rfcommDone || delegate.rfcommStatus == kIOReturnSuccess);
         printf("phase=rfcomm_end callback=%s callback_status=0x%08x isOpen=%s ACL=%s elapsed_s=%.2f\n",
-               yn(delegate.rfcommDone), (unsigned)delegate.rfcommStatus, yn([channel isOpen]),
-               yn([device isConnected]), now_sec() - openedAt);
+               flag_text(delegate.rfcommDone), (unsigned)delegate.rfcommStatus, flag_text([channel isOpen]),
+               flag_text([device isConnected]), now_sec() - openedAt);
         if (opened) {
             // Read-only transport observation; no iAP2 data or credentials are sent.
             pump_until(now_sec() + 0.25, ^BOOL { return delegate.rfcommClosed; });
