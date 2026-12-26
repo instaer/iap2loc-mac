@@ -73,6 +73,11 @@ lipo -archs "$APP/Contents/MacOS/libiap2macbt.dylib" | grep -q arm64
 lipo -archs "$APP/Contents/MacOS/libiap2macbt.dylib" | grep -q x86_64
 
 "$BIN" --help | grep -q iap2loc
+PROBE="$APP/Contents/MacOS/iap2loc-bt-probe"
+test -x "$PROBE"
+codesign --verify --strict "$PROBE"
+lipo -archs "$PROBE" | grep -q "$OS_ARCH"
+"$PROBE" --help | grep -q fresh-sync
 # Do not assume a physical Bluetooth adapter or paired iPhone on GitHub runners.
 
 PORT=18739

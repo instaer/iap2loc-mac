@@ -29,6 +29,25 @@
 ./iap2loc run --transport bt --mac AA:BB:CC:DD:EE:FF --probe --connect-timeout 35
 ```
 
+## 独立 RFCOMM 诊断（第三轮）
+
+`iap2loc-bt-probe` 是独立编译的原生诊断程序，同时位于测试 App 的 Contents/MacOS 和 Release 附件。只用于本机已配对的、用户明确选择的目标设备，不发送 iAP2 负载或使用 MFi 身份。独立进程/主线程 Foundation runloop 可帮助区分 App 桥接问题与系统通道问题。它不是新的定位模块。
+
+关闭正在运行的 iap2loc 后分别使用下列模式；每次单独启动进程，外部设置 85 秒超时，不要并发连接。
+
+- `cached-sync`：使用已缓存的 iAP2 SDP 记录，尝试同步打开，和第二版异步路径对照。
+- `fresh-sdp-only`：主动请求 ACL 与目标 UUID 的 SDP 查询；记录回调、前后 service record handle/channel/cache age。
+- `fresh-sync` / `fresh-async`：仅在 SDP 查询回调成功且记录存在时继续连接，因此不把超时后的旧缓存误认为新结果。
+- `cached-async`：独立进程复现第二版的缓存异步路径。
+
+使用方法（在 App 的 Contents/MacOS 目录运行，地址仅本地输入，不提交到 GitHub）：
+
+```sh
+./iap2loc-bt-probe cached-sync AA:BB:CC:DD:EE:FF
+```
+
+优先记录 RFCOMM 是否真实打开；命令同步调用可能由系统长时间阻塞，因此应在独立进程中进行并由外部限制时长。不能凭服务记录或 ACL 确认可用性。CI 仅检查编译、签名、CPU 架构与帮助命令，实机探测必须在 Mac 上执行。
+
 ## 构建
 
 GitHub Actions 的 macos-15 ARM64 运行器安装 .NET 10，编译原生动态库、运行协议测试、打包 self-contained app 并 ad-hoc 签名。随后校验 DMG、签名、架构、CLI、Web 页面与 API，上传 Artifacts，并在成功后创建临时 Pre-release。本包未经过 Apple 公证；不要全局关闭 Gatekeeper。无真实 iPhone 蓝牙环境的 CI 无法验证真实 ACL、SDP、RFCOMM、MFi 与定位结果，必须本机验收。

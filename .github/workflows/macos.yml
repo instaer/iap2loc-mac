@@ -36,13 +36,15 @@ jobs:
           bash scripts/package-macos.sh arm64 dist/iap2loc-mac-test-arm64.dmg
           bash scripts/smoke-macos.sh dist/iap2loc-mac-test-arm64.dmg arm64
           cp build/macos-arm64/dmg-root/iap2loc-mac-test.app/Contents/MacOS/libiap2macbt.dylib dist/
-          (cd dist && shasum -a 256 libiap2macbt.dylib >> SHA256SUMS)
+          cp build/macos-arm64/dmg-root/iap2loc-mac-test.app/Contents/MacOS/iap2loc-bt-probe dist/
+          (cd dist && shasum -a 256 libiap2macbt.dylib iap2loc-bt-probe >> SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: iap2loc-mac-test-arm64
           path: |
             dist/iap2loc-mac-test-arm64.dmg
             dist/libiap2macbt.dylib
+            dist/iap2loc-bt-probe
             dist/SHA256SUMS
           retention-days: 14
           if-no-files-found: error
@@ -66,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
-          gh release create "$TAG" dist/iap2loc-mac-test-arm64.dmg dist/libiap2macbt.dylib dist/SHA256SUMS \
+          gh release create "$TAG" dist/iap2loc-mac-test-arm64.dmg dist/libiap2macbt.dylib dist/iap2loc-bt-probe dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "macOS connection test $TAG" \
-            --notes "Apple Silicon test build. DMG signatures, architecture, protocol checks and local web/API smoke tests passed. Physical iPhone ACL/SDP/RFCOMM/MFi and location are NOT verified. No MFi certificate or private key is included. dylib preserves the prior native bridge ABI."
+            --notes "Apple Silicon test build. DMG signatures, architecture, protocol checks and local web/API smoke tests passed. Physical iPhone ACL/SDP/RFCOMM/MFi and location are NOT verified. No MFi certificate or private key is included. dylib preserves the prior native bridge ABI. Standalone iap2loc-bt-probe compares cached/fresh SDP and sync/async RFCOMM without iAP2 payloads or identity material."

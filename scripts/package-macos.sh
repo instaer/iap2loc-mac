@@ -42,6 +42,11 @@ xcrun clang -fobjc-arc -fPIC -O2 -dynamiclib \
     -framework Foundation -framework IOBluetooth \
     -o "$WORK/libiap2macbt.dylib" Native/MacBluetoothBridge.m
 
+# Independent process/main-runloop transport diagnostic, no MFi material.
+xcrun clang -fobjc-arc -O2 -arch arm64 -arch x86_64 \
+    -framework Foundation -framework IOBluetooth \
+    -o "$APP/Contents/MacOS/iap2loc-bt-probe" Native/MacBluetoothProbe.m
+
 dotnet publish Iap2Loc.csproj -c Release -r "$RID" \
     --self-contained true \
     -p:PublishSingleFile=true \
@@ -65,8 +70,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleName</key><string>iap2loc-mac-test</string>
   <key>CFBundleDisplayName</key><string>iap2loc macOS Test ($LABEL)</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.1.1</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -77,6 +82,7 @@ EOF
 
 plutil -lint "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP/Contents/MacOS/libiap2macbt.dylib"
+codesign --force --sign - "$APP/Contents/MacOS/iap2loc-bt-probe"
 codesign --force --sign - "$APP/Contents/MacOS/iap2loc"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
