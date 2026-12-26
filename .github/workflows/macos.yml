@@ -1,190 +1,72 @@
-name: macOS build, smoke test and release
+name: macOS ARM64 test build
 
 on:
   push:
-    branches:
-      - main
-      - 'dev/**'
-      - feature/macos-iobluetooth-rfcomm-dmg
-  pull_request:
-    paths:
-      - '**/*.cs'
-      - '*.csproj'
-      - 'Native/**'
-      - 'scripts/**'
-      - 'Web/**'
-      - 'README-macOS.md'
-      - '.github/workflows/macos.yml'
-  release:
-    types: [published]
+    branches: [main, macos-test]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: '已存在的 tag，仅用于重跑发布'
-        required: true
-        type: string
-  workflow_call:
-    inputs:
-      tag:
-        required: true
-        type: string
-      artifacts_only:
-        type: boolean
-        default: true
-      expected_commit:
-        type: string
-        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: iap2loc-macos-${{ github.event.release.tag_name || inputs.tag || github.ref }}
-  cancel-in-progress: ${{ inputs.tag == '' && github.event_name != 'release' }}
-
-env:
-  DOTNET_NOLOGO: 'true'
-  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+  group: macos-test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Build ${{ matrix.suffix }} DMG
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            suffix: arm64
-            runner: macos-15
-            machine: arm64
-          - arch: x64
-            suffix: x64
-            runner: macos-15-intel
-            machine: x86_64
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - name: Checkout full source history
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          # On a release event this is the release tag; a manual re-run must build the same tag
-          # instead of whatever branch was selected in the UI.
-          ref: ${{ (github.event.release.tag_name || inputs.tag) && format('refs/tags/{0}', github.event.release.tag_name || inputs.tag) || github.ref }}
           fetch-depth: 0
-
-      - name: Install Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Verify the checkout matches the release tag
-        if: github.event.release.tag_name || inputs.tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
-        run: |
-          set -euo pipefail
-          python3 scripts/release.py verify-tag "$RELEASE_TAG" --expected-commit "$EXPECTED_COMMIT"
-
-      - name: Install .NET 10
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-
-      - name: Validate build host
-        shell: bash
+      - name: Verify build host and run checks
         run: |
           set -euo pipefail
-          uname -m
-          test "$(uname -m)" = "${{ matrix.machine }}"
+          test "$(uname -m)" = arm64
           xcrun --find clang
-          dotnet --info
-
-      - name: Compile
-        run: dotnet build Iap2Loc.csproj --configuration Release --nologo
-
-      - name: Package DMG
-        shell: bash
+          dotnet build Iap2Loc.csproj -c Release --nologo
+          dotnet run --project tests/Protocol.Tests/Protocol.Tests.csproj -c Release
+      - name: Package and smoke-test DMG
         run: |
           set -euo pipefail
-          bash scripts/package-macos.sh "${{ matrix.arch }}" "dist/iap2loc-macos-${{ matrix.suffix }}.dmg"
-          ls -lh dist
-
-      - name: Smoke-test the packaged DMG
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/smoke-macos.sh "dist/iap2loc-macos-${{ matrix.suffix }}.dmg" "${{ matrix.arch }}"
-
-      - name: Upload the DMG
-        uses: actions/upload-artifact@v4
+          bash scripts/package-macos.sh arm64 dist/iap2loc-mac-test-arm64.dmg
+          bash scripts/smoke-macos.sh dist/iap2loc-mac-test-arm64.dmg arm64
+          cp build/macos-arm64/dmg-root/iap2loc-mac-test.app/Contents/MacOS/libiap2macbt.dylib dist/
+          (cd dist && shasum -a 256 libiap2macbt.dylib >> SHA256SUMS)
+      - uses: actions/upload-artifact@v4
         with:
-          name: iap2loc-macos-${{ matrix.suffix }}
+          name: iap2loc-mac-test-arm64
           path: |
-            dist/iap2loc-macos-${{ matrix.suffix }}.dmg
+            dist/iap2loc-mac-test-arm64.dmg
+            dist/libiap2macbt.dylib
             dist/SHA256SUMS
+          retention-days: 14
           if-no-files-found: error
-          retention-days: 30
           compression-level: 0
 
-  publish:
-    name: Attach both DMGs to the release
+  prerelease:
     needs: build
-    # Branch pushes and pull requests build the DMGs but must not touch a release.
-    if: ${{ !inputs.artifacts_only && (github.event_name == 'release' || github.event_name == 'workflow_dispatch') }}
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos-test'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download the arm64 DMG
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: iap2loc-macos-arm64
-          path: package/arm64
-
-      - name: Download the x64 DMG
-        uses: actions/download-artifact@v4
-        with:
-          name: iap2loc-macos-x64
-          path: package/x64
-
-      - name: Attach assets to the release
-        shell: bash
+          name: iap2loc-mac-test-arm64
+          path: dist
+      - name: Publish temporary prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: test-macos-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          if [ -z "${RELEASE_TAG:-}" ]; then
-            echo "RELEASE_TAG is empty; this job only runs for release or workflow_dispatch" >&2
-            exit 1
-          fi
-
-          cd package
-
-          test -f arm64/iap2loc-macos-arm64.dmg
-          test -f x64/iap2loc-macos-x64.dmg
-          test -f arm64/SHA256SUMS
-          test -f x64/SHA256SUMS
-
-          (cd arm64 && sha256sum -c SHA256SUMS)
-          (cd x64 && sha256sum -c SHA256SUMS)
-
-          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "release $RELEASE_TAG not found; publish the release first" >&2
-            exit 1
-          fi
-
-          gh release upload "$RELEASE_TAG" \
-            arm64/iap2loc-macos-arm64.dmg \
-            x64/iap2loc-macos-x64.dmg \
-            --repo "$GITHUB_REPOSITORY" \
-            --clobber
-
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq '.assets[].name'
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$TAG" dist/iap2loc-mac-test-arm64.dmg dist/libiap2macbt.dylib dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "macOS connection test $TAG" \
+            --notes "Apple Silicon test build. DMG signatures, architecture, protocol checks and local web/API smoke tests passed. Physical iPhone ACL/SDP/RFCOMM/MFi and location are NOT verified. No MFi certificate or private key is included. dylib preserves the prior native bridge ABI."

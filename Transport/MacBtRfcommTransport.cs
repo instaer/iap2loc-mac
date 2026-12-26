@@ -24,14 +24,26 @@ internal sealed class MacBtRfcommTransport : ITransport
 
     public string Describe { get; }
 
-    public static ITransport Connect(string address, int timeoutSeconds = 20)
+    public static ITransport Connect(string address, int timeoutSeconds = 35)
     {
         if (!OperatingSystem.IsMacOS())
             throw new PlatformNotSupportedException("macOS IOBluetooth is only available on macOS.");
 
-        var normalized = BtRfcommTransport.Normalize(address);
+        var normalized = BluetoothDeviceClassifier.Normalize(address);
         var error = new byte[1024];
-        int fd = Native.Open(normalized, Math.Clamp(timeoutSeconds, 1, 120) * 1000, error, error.Length);
+        var trace = new byte[4096];
+        int fd;
+        try
+        {
+            fd = Native.OpenWithDiagnostics(normalized, Math.Clamp(timeoutSeconds, 1, 120) * 1000,
+                error, error.Length, trace, trace.Length);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            fd = Native.Open(normalized, Math.Clamp(timeoutSeconds, 1, 120) * 1000, error, error.Length);
+        }
+        foreach (var line in Encoding.UTF8.GetString(trace).TrimEnd('\0').Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            Log.Info($"[mac-bt {normalized}] {line}");
         if (fd < 0)
         {
             var message = Encoding.UTF8.GetString(error).TrimEnd('\0');
@@ -75,7 +87,13 @@ internal sealed class MacBtRfcommTransport : ITransport
         {
             try
             {
+                if (!SpinWait.SpinUntil(() => Native.MainLoopRunning() != 0, TimeSpan.FromSeconds(5)))
+                    throw new InvalidOperationException("IOBluetooth main runloop did not start.");
                 exitCode = application();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex.Message);
             }
             finally
             {
@@ -106,15 +124,19 @@ internal sealed class MacBtRfcommTransport : ITransport
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
 
         return records
-            .Where(d => !string.IsNullOrWhiteSpace(d.Address))
+            .Where(d => d.Paired && !string.IsNullOrWhiteSpace(d.Address))
             .Select(d => {
-                var normalized = d.Address!.Replace('-', ':').ToUpperInvariant();
+                var normalized = BluetoothDeviceClassifier.Normalize(d.Address!);
                 return new BluetoothDevice(
                     normalized, d.Name ?? "(未命名)", d.Connected, true, d.Paired,
-                    d.Iap2 || BluetoothDevices.IsLikelyApple(d.Name ?? "", normalized));
+                    BluetoothDeviceClassifier.IsPhoneCandidate(d.Name ?? "", d.ClassOfDevice, d.Iap2),
+                    d.Iap2, d.ClassOfDevice);
             })
-            .OrderByDescending(d => d.LikelyApple)
-            .ThenByDescending(d => d.Connected)
+            .GroupBy(d => d.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(d => d.Connected).ThenByDescending(d => d.Iap2).First())
+            .OrderByDescending(d => d.Connected)
+            .ThenByDescending(d => d.Iap2)
+            .ThenByDescending(d => d.LikelyApple)
             .ThenBy(d => d.Name, StringComparer.CurrentCulture)
             .ToList();
     }
@@ -173,7 +195,7 @@ internal sealed class MacBtRfcommTransport : ITransport
     }
 
     /// <param name="Iap2">The device has a cached SDP record for the iAP2 service.</param>
-    private sealed record MacPairedDevice(string? Address, string? Name, bool Paired, bool Connected, bool Iap2);
+    private sealed record MacPairedDevice(string? Address, string? Name, bool Paired, bool Connected, bool Iap2, uint ClassOfDevice);
 
     private static class Native
     {
@@ -181,6 +203,11 @@ internal sealed class MacBtRfcommTransport : ITransport
             CharSet = CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
         public static extern int Open(string address, int timeoutMs,
             [Out] byte[] error, int capacity);
+
+        [DllImport("iap2macbt", EntryPoint = "iap2mac_open_with_diagnostics",
+            CharSet = CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int OpenWithDiagnostics(string address, int timeoutMs,
+            [Out] byte[] error, int capacity, [Out] byte[] trace, int traceCapacity);
 
         [DllImport("iap2macbt", EntryPoint = "iap2mac_paired_devices",
             CallingConvention = CallingConvention.Cdecl)]

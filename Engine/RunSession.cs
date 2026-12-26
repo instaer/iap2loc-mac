@@ -26,8 +26,8 @@ internal sealed class RunSession : IDisposable
     private Iap2Link? _link;
     private LocationSession? _location;
     private MfiSigner? _signer;
-    private string? _error;
-    private bool _running;
+    private volatile string? _error;
+    private volatile bool _running;
 
     public RunSession(string id, RunRequest request, LocationTarget target)
     {
@@ -44,7 +44,7 @@ internal sealed class RunSession : IDisposable
 
     public bool Running
     {
-        get { lock (_gate) { return _running; } }
+        get { return _running; }
     }
 
     public string LinkState
@@ -69,7 +69,7 @@ internal sealed class RunSession : IDisposable
 
     public string? Error
     {
-        get { lock (_gate) { return _error; } }
+        get { return _error; }
     }
 
     public void Start()
@@ -97,9 +97,7 @@ internal sealed class RunSession : IDisposable
 
                 _transport = _request.Transport.ToLowerInvariant() switch
                 {
-                    "bt" or "bluetooth" => OperatingSystem.IsMacOS()
-                        ? MacBtRfcommTransport.Connect(_request.Mac ?? throw new ArgumentException("缺少蓝牙地址"))
-                        : BtRfcommTransport.Connect(_request.Mac ?? throw new ArgumentException("缺少蓝牙地址")),
+                    "bt" or "bluetooth" => MacBtRfcommTransport.Connect(_request.Mac ?? throw new ArgumentException("缺少蓝牙地址")),
                     "tcp" or "wifi" => TcpTransport.Connect(
                         _request.Host ?? "127.0.0.1",
                         _request.Port > 0 ? _request.Port : throw new ArgumentException("缺少 TCP 端口")),
@@ -128,19 +126,22 @@ internal sealed class RunSession : IDisposable
                     _request.Rate,
                     bluetoothAdapter: adapter);
 
-                _link.Failed += reason =>
+                void Fail(string reason)
                 {
-                    lock (_gate)
-                    {
-                        _error = reason;
-                        _running = false;
-                    }
+                    _error = reason;
+                    _running = false;
+                    Log.Error($"[{Label}] {reason}");
+                }
 
-                    Log.Error($"[{Label}] 链路中断：{reason}");
+                _link.Failed += reason => Fail("链路中断：" + reason);
+                _location.IdentificationFinished += (accepted, detail) =>
+                {
+                    if (!accepted) Fail("iAP2 识别被拒绝：" + detail);
                 };
+                _location.AuthenticationFailed += reason => Fail("MFi 认证失败：" + reason);
 
-                _link.Start();
                 _running = true;
+                _link.Start();
                 Log.Ok($"[{Label}] 已启动：{_transport.Describe}，配件身份 {identity.Serial}");
             }
             catch (Exception ex)
@@ -184,6 +185,7 @@ internal sealed class RunSession : IDisposable
             _location?.Dispose();
             _location = null;
             _link?.Dispose();
+            if (_link is null) _transport?.Dispose();
             _link = null;
             _transport = null;
             _signer?.Dispose();

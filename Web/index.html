@@ -136,7 +136,8 @@
           <select id="deviceSelect" style="flex:1"><option>正在读取…</option></select>
           <button id="addDevice" class="primary mini">连接</button>
         </div>
-        <div class="row"><label style="width:auto">显示非 Apple 设备</label><input id="showAll" type="checkbox" /></div>
+        <p class="hint">列出系统配对设备，而非实时附近扫描。未连接的设备可能不在附近；请核对 iPhone「关于本机」的蓝牙地址。</p>
+        <p id="deviceStatus" class="hint" role="status" aria-live="polite"></p>
       </section>
 
       <section>
@@ -997,47 +998,99 @@ async function getJson(path) {
   try { return await (await fetch(path)).json(); } catch (error) { return null; }
 }
 
+let connectingDevice = false;
+let deviceLoadToken = 0;
+
 async function loadDevices() {
-  el('deviceSelect').innerHTML = '<option>读取中…</option>';
+  const token = ++deviceLoadToken;
+  const select = el('deviceSelect');
+  const previous = select.value;
+  el('refreshDevices').disabled = true;
   const devices = await getJson('/api/devices');
+  if (token !== deviceLoadToken) return;
+  el('refreshDevices').disabled = false;
   S.devices = Array.isArray(devices) ? devices : [];
-  renderDevices();
+  renderDevices(previous);
+  if (!Array.isArray(devices)) el('deviceStatus').textContent = '读取配对设备失败，请检查 Mac 蓝牙权限。';
 }
 
-function renderDevices() {
-  const showAll = el('showAll').checked;
-  const list = S.devices.filter(device => showAll || device.likelyApple);
+function renderDevices(previous) {
   const select = el('deviceSelect');
-  if (list.length === 0) {
-    select.innerHTML = '<option value="">' + (S.devices.length ? '没有 Apple 设备（可勾选显示全部）' : '没有已配对设备') + '</option>';
-    return;
+  const selected = previous === undefined ? select.value : previous;
+  select.replaceChildren();
+  const active = new Set(S.sessions.map(session => (session.address || '').toUpperCase()));
+  const devices = S.devices.filter(d => d.paired);
+  const candidates = devices.filter(d => d.likelyApple || d.iap2);
+  const others = devices.filter(d => !(d.likelyApple || d.iap2));
+  const addGroup = (label, list) => {
+    if (!list.length) return;
+    const group = document.createElement('optgroup');
+    group.label = label;
+    list.forEach(device => {
+      const option = document.createElement('option');
+      option.value = device.address;
+      option.textContent = device.name + ' · ' + device.address +
+        (device.connected ? ' · 系统已连接' : ' · 已配对') + (device.iap2 ? ' · iAP2' : '');
+      option.disabled = active.has(device.address.toUpperCase());
+      group.appendChild(option);
+    });
+    select.appendChild(group);
+  };
+  addGroup('手机 / iAP2 候选', candidates);
+  addGroup('其他已配对设备（类型未确认）', others);
+  if (!devices.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = '没有已配对设备';
+    select.appendChild(option);
   }
-  select.innerHTML = list.map(device =>
-    '<option value="' + device.address + '">' + device.name + ' · ' + device.address + (device.likelyApple ? '' : ' · 其他') + '</option>'
-  ).join('');
+  const options = Array.from(select.options);
+  const keep = options.find(option => option.value === selected && !option.disabled);
+  const available = options.find(option => option.value && !option.disabled);
+  select.value = (keep || available || {}).value || '';
+  el('addDevice').disabled = connectingDevice || (S.transport === 'bt' && !select.value);
 }
 
 el('refreshDevices').addEventListener('click', loadDevices);
-el('showAll').addEventListener('change', renderDevices);
+el('deviceSelect').addEventListener('change', () => {
+  el('addDevice').disabled = connectingDevice || (S.transport === 'bt' && !el('deviceSelect').value);
+});
 
 el('addDevice').addEventListener('click', async () => {
+  if (connectingDevice) return;
   readInputs();
   const bluetooth = S.transport === 'bt';
   const mac = el('deviceSelect').value;
   if (bluetooth && !mac) { notify('请先选择设备', 'error'); return; }
-
-  // A new device must start from the point on screen, so apply pending edits first.
-  if (!(await applyTarget({ tolerateEmptyRoute: true }))) return;
-
-  const option = el('deviceSelect').selectedOptions[0];
-  const result = await postJson('/api/sessions', {
-    transport: S.transport, mac: bluetooth ? mac : null,
-    host: bluetooth ? null : S.host, port: bluetooth ? null : S.port,
-    identity: S.identity, rate: S.rate,
-    label: bluetooth ? (option ? option.textContent.split(' · ')[0] : mac) : (S.host + ':' + S.port)
-  });
-  if (!result.ok) notify(result.error || '添加失败', 'error');
-  pollState();
+  const device = S.devices.find(d => d.address === mac);
+  connectingDevice = true;
+  el('addDevice').disabled = true;
+  el('addDevice').textContent = '连接中…';
+  el('deviceStatus').textContent = '正在建立连接，请保持 iPhone 解锁并靠近 Mac。';
+  try {
+    if (!(await applyTarget({ tolerateEmptyRoute: true }))) {
+      el('deviceStatus').textContent = '请先检查定位设置。';
+      return;
+    }
+    const result = await postJson('/api/sessions', {
+      transport: S.transport, mac: bluetooth ? mac : null,
+      host: bluetooth ? null : S.host, port: bluetooth ? null : S.port,
+      identity: S.identity, rate: S.rate,
+      label: bluetooth ? (device?.name || mac) : (S.host + ':' + S.port)
+    });
+    if (!result?.ok) {
+      const error = result?.error || '连接失败，请检查日志';
+      el('deviceStatus').textContent = error;
+      notify(error, 'error');
+    } else {
+      el('deviceStatus').textContent = '传输已建立，等待 iAP2 识别和 MFi 认证。';
+    }
+    await pollState();
+  } finally {
+    connectingDevice = false;
+    el('addDevice').textContent = '连接';
+    renderDevices();
+  }
 });
 
 async function removeSession(id) {
@@ -1117,11 +1170,11 @@ function renderSessions() {
   S.sessions.forEach(session => {
     const row = document.createElement('div');
     row.className = 'item';
-    const linkClass = session.link === 'Normal' ? 'ok' : (session.running ? 'warn' : 'bad');
+    const linkClass = session.authenticated ? 'ok' : 'warn';
     row.innerHTML =
       '<span class="dot ' + linkClass + '"></span>' +
       '<div class="name">' + escapeHtml(session.label) + '<div class="sub">' + escapeHtml(session.address || '') + '</div></div>' +
-      '<span class="sub">' + (session.authenticated ? '已连接' : '未认证') + ' · ' + session.sent + '</span>' +
+      '<span class="sub">' + (session.subscribed && session.authenticated ? '定位已订阅' : session.authenticated ? 'MFi 已认证' : session.link === 'Normal' ? '等待 MFi 认证' : '建立 iAP2 链路') + ' · ' + session.sent + '</span>' +
       '<button class="mini danger" data-remove="' + session.id + '">✕</button>';
     box.appendChild(row);
   });
@@ -1129,8 +1182,12 @@ function renderSessions() {
 
 function pillState(state) {
   if (!state) return;
-  S.sessions = state.sessions || [];
+  const oldActive = S.sessions.map(s => s.address).join(',');
+  S.sessions = (state.sessions || []).filter(s => s.running);
   renderSessions();
+  if (oldActive !== S.sessions.map(s => s.address).join(',')) renderDevices();
+  if (!connectingDevice && state.lastConnectionError) el('deviceStatus').textContent = state.lastConnectionError;
+  else if (S.sessions.some(s => s.subscribed && s.authenticated)) el('deviceStatus').textContent = 'MFi 已认证，iPhone 已订阅定位。';
   renderWarning(state.warning);
   renderIdentity(state.identity);
 }

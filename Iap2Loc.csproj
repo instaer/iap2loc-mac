@@ -13,8 +13,6 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Web/index.html" />
-    <!-- The Android app and its test tools live in android/ and build with Gradle. -->
-    <Compile Remove="android/**" />
   </ItemGroup>
 
   <!-- tests/ holds its own project; keep it out of this one's default source glob. -->

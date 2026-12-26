@@ -254,8 +254,19 @@ internal sealed class WebServer : IDisposable
             Label = string.IsNullOrWhiteSpace(payload.Label) ? (payload.Mac ?? "iPhone") : payload.Label!,
         };
 
-        var session = _manager.Add(request);
-        return new { ok = session.Error is null, error = session.Error, id = session.Id };
+        try
+        {
+            var session = _manager.Add(request);
+            return new { ok = session.Running, error = session.Error ?? (session.Running ? null : "连接已停止"), id = session.Id };
+        }
+        catch (ArgumentException ex)
+        {
+            return new { ok = false, error = ex.Message };
+        }
+        catch (InvalidOperationException ex)
+        {
+            return new { ok = false, error = ex.Message };
+        }
     }
 
     private object RotateIdentity()

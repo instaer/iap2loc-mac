@@ -90,7 +90,7 @@ internal static class Program
         var port = options.Int("port", 8737);
         var config = AppConfig.Load(options.Text("config"));
         config.RotateIdentityOnStart = !options.Flag("fixed-identity");
-        config.UseAdapterOverride = !options.Flag("fixed-adapter");
+        config.UseAdapterOverride = false; // Report the actual Mac Bluetooth adapter for identification.
         config.PrepareForRun(BluetoothDevices.TryGetLocalAdapterAddress());
 
         var manager = new SessionManager(
@@ -184,7 +184,7 @@ internal static class Program
 
         var config = AppConfig.Load(options.Text("config"));
         config.RotateIdentityOnStart = !options.Flag("fixed-identity");
-        config.UseAdapterOverride = !options.Flag("fixed-adapter");
+        config.UseAdapterOverride = false; // Report the actual Mac Bluetooth adapter for identification.
 
         var localAdapter = BluetoothDevices.TryGetLocalAdapterAddress();
         config.PrepareForRun(localAdapter);
@@ -313,13 +313,9 @@ internal static class Program
 
     private static ITransport OpenTransport(string name, Options options) => name switch
     {
-        "bt" or "bluetooth" => OperatingSystem.IsMacOS()
-            ? MacBtRfcommTransport.Connect(
-                options.Text("mac") ?? throw new ArgumentException("--mac AA:BB:CC:DD:EE:FF is required for --transport bt"),
-                options.Int("connect-timeout", 20))
-            : BtRfcommTransport.Connect(
-                options.Text("mac") ?? throw new ArgumentException("--mac AA:BB:CC:DD:EE:FF is required for --transport bt"),
-                options.Int("connect-timeout", 20)),
+        "bt" or "bluetooth" => MacBtRfcommTransport.Connect(
+            options.Text("mac") ?? throw new ArgumentException("--mac AA:BB:CC:DD:EE:FF is required for --transport bt"),
+            options.Int("connect-timeout", 35)),
 
         "tcp" or "wifi" => TcpTransport.Connect(
             options.Text("host", "127.0.0.1"),
@@ -425,14 +421,14 @@ internal static class Program
               --identity           identity.pk8 + certificate.p7b 所在目录（留空则不做 MFi 认证）
               --config             配置文件（默认 iap2loc.json，位于程序目录）
               --fixed-identity     不轮换配件身份（默认每次启动换一个 serial）
-              --fixed-adapter      不随机蓝牙地址，上报本机适配器地址
+              蓝牙识别默认上报本机适配器地址
               --name --model --manufacturer --serial --firmware --hardware   覆盖本次运行的身份字段
               --probe              只跑到识别为止（收到 0x1D02/0x1D03 即退出）
               --duration           多少秒后自动退出，便于脚本测试
               -v, --verbose        打印协议级细节
 
             说明:
-              蓝牙模式需要先在对应系统的蓝牙设置中配对 iPhone。
+              蓝牙模式使用 macOS 已配对设备（包含 iCloud 同步配对），无需在系统设置手动连接。
               身份材料放在 --identity 指向的目录里，本程序不包含任何 MFi 材料。
             """);
     }

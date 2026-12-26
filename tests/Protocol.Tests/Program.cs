@@ -1,4 +1,5 @@
 using Iap2Loc.Protocol;
+using Iap2Loc.Transport;
 
 // Headless checks for the protocol layer. The repository has no test framework on purpose: CI only
 // needs `dotnet run`, so this stays dependency free and runs on every push.
@@ -14,6 +15,16 @@ void Check(string name, bool condition, string detail = "")
         failures++;
     }
 }
+
+// ---- Mac Bluetooth device classification ----------------------------------------------------
+Check("renamed iPhone is not hidden by an unknown OUI", BluetoothDeviceClassifier.IsPhoneCandidate("customPhone5", 0, false));
+Check("phone Class of Device works without an Apple name", BluetoothDeviceClassifier.IsPhoneCandidate("Alex", 0x0200, false));
+Check("iAP2 service takes precedence over device name", BluetoothDeviceClassifier.IsPhoneCandidate("unknown", 0, true));
+Check("unrelated audio name is not a phone candidate", !BluetoothDeviceClassifier.IsPhoneCandidate("AirPods Pro", 0x0400, false));
+Check("MAC addresses normalise consistently", BluetoothDeviceClassifier.Normalize("a4-f9-21-8c-cf-35") == "A4:F9:21:8C:CF:35");
+bool rejectedMalformed = false;
+try { BluetoothDeviceClassifier.Normalize("xyz"); } catch (ArgumentException) { rejectedMalformed = true; }
+Check("malformed Bluetooth address is rejected", rejectedMalformed);
 
 // ---- path clock: frozen until the phone subscribes, resumes in place -------------------------
 var target = new LocationTarget(22.323783, 114.258266);

@@ -48,12 +48,12 @@ internal sealed class AppConfig
     public string FilePath { get; private set; } = DefaultPath;
 
     /// <summary>
-    /// iap2loc.json next to the executable; on macOS ~/Library/Application Support/iap2loc,
+    /// iap2loc.json next to the executable; on macOS ~/Library/Application Support/iap2loc-mac-test,
     /// because files written into a signed .app bundle break its signature.
     /// </summary>
     public static string DefaultPath => OperatingSystem.IsMacOS()
         ? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iap2loc", "iap2loc.json")
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iap2loc-mac-test", "iap2loc.json")
         : Path.Combine(AppContext.BaseDirectory, "iap2loc.json");
 
     public static AppConfig Load(string? path)

@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="..\..\Transport\BluetoothDeviceClassifier.cs" Link="Transport\BluetoothDeviceClassifier.cs" />
     <Compile Include="..\..\Protocol\Geo.cs" Link="Protocol\Geo.cs" />
     <Compile Include="..\..\Protocol\RoutePath.cs" Link="Protocol\RoutePath.cs" />
     <Compile Include="..\..\Protocol\LocationTarget.cs" Link="Protocol\LocationTarget.cs" />

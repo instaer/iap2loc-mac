@@ -13,9 +13,12 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <time.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 
 #define MAX_RX_BUFFER (4 * 1024 * 1024)
-#define SDP_TIMEOUT_SECONDS 8.0
+#define BASEBAND_TIMEOUT_SECONDS 12.0
+#define SDP_TIMEOUT_SECONDS 12.0
 static const uint8_t IAP2_UUID[16] = {
     0x00, 0x00, 0x00, 0x00, 0xDE, 0xCA, 0xFA, 0xDE,
     0xDE, 0xCA, 0xDE, 0xAF, 0xDE, 0xCA, 0xCA, 0xFE
@@ -34,10 +37,24 @@ typedef struct {
     int abortRequested;
     char address[32];
     char error[512];
+    char trace[2048];
 } BTContext;
+
+static void trace_stage(BTContext *ctx, const char *format, ...) {
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    size_t used = strlen(ctx->trace);
+    if (used < sizeof(ctx->trace) - 1)
+        snprintf(ctx->trace + used, sizeof(ctx->trace) - used, "%s\n", line);
+    fprintf(stderr, "[mac-bt] %s\n", line);
+}
 
 static void set_error(BTContext *ctx, const char *reason, int status) {
     snprintf(ctx->error, sizeof(ctx->error), "%s (code=0x%08x)", reason, (unsigned int)status);
+    trace_stage(ctx, "%s", ctx->error);
 }
 
 static int should_abort(BTContext *ctx) {
@@ -57,10 +74,12 @@ static double monotonic_seconds(void) {
 // process runs iap2mac_run_main_loop() on its main thread; every IOBluetooth call is
 // dispatched onto the main queue, and the per-connection worker thread only waits on
 // callback state and moves bytes between the RFCOMM channel and the socketpair.
-static volatile int g_main_loop_running = 0;
-static volatile int g_main_loop_stop = 0;
+static atomic_int g_main_loop_running = 0;
+static atomic_int g_main_loop_stop = 0;
 
 @interface Iap2BtEvents : NSObject <IOBluetoothRFCOMMChannelDelegate>
+@property(atomic, assign) BOOL basebandDone;
+@property(atomic, assign) IOReturn basebandResult;
 @property(atomic, assign) BOOL sdpDone;
 @property(atomic, assign) IOReturn sdpResult;
 @property(atomic, assign) BOOL openDone;
@@ -74,6 +93,11 @@ static volatile int g_main_loop_stop = 0;
     self = [super init];
     if (self) _pendingReceive = [NSMutableData data];
     return self;
+}
+- (void)connectionComplete:(IOBluetoothDevice *)device status:(IOReturn)status {
+    (void)device;
+    self.basebandResult = status;
+    self.basebandDone = YES;
 }
 - (void)sdpQueryComplete:(IOBluetoothDevice *)device status:(IOReturn)status {
     (void)device;
@@ -132,11 +156,14 @@ static void *bt_thread(void *opaque) {
         __block Iap2BtEvents *events = [[Iap2BtEvents alloc] init];
         double deadline = monotonic_seconds() + (double)ctx->timeoutMs / 1000.0;
         BOOL connected = NO;
+        __block BOOL basebandConnected = NO;
+        BOOL openedBaseband = NO;
         __block NSString *address = [NSString stringWithUTF8String:ctx->address];
 
         on_main(^{
             device = [IOBluetoothDevice deviceWithAddressString:address];
             paired = device ? [device isPaired] : NO;
+            basebandConnected = device ? [device isConnected] : NO;
         });
         if (!device) {
             set_error(ctx, "蓝牙地址不存在或设备无法被系统识别", 1);
@@ -151,13 +178,39 @@ static void *bt_thread(void *opaque) {
             goto finish_connect;
         }
 
-        // macOS caches SDP records per device (including records synced with iCloud
-        // pairing). The cached iAP2 record is used directly; a live SDP query runs only
-        // when no cached record exists. An unanswered live query keeps the baseband
-        // link busy and blocks the following RFCOMM open, so it is bounded by
-        // SDP_TIMEOUT_SECONDS.
+        // An SDP query is not a reliable way to create the baseband on recent macOS.
+        // Open it asynchronously first. Never close a link that existed before this attempt.
+        trace_stage(ctx, "设备已配对，底层蓝牙连接=%s", basebandConnected ? "已建立" : "未建立");
+        if (!basebandConnected) {
+            openedBaseband = YES;
+            // Authentication of the remote service is still performed by the system;
+            // this call only creates the baseband. MFi authentication is unchanged.
+            on_main(^{ status = [device openConnection:events]; });
+            trace_stage(ctx, "ACL 连接启动：0x%08x", (unsigned int)status);
+            double basebandDeadline = MIN(deadline, monotonic_seconds() + BASEBAND_TIMEOUT_SECONDS);
+            if (status == kIOReturnSuccess) {
+                wait_until(ctx, ^BOOL {
+                    on_main(^{ basebandConnected = [device isConnected]; });
+                    return basebandConnected || (events.basebandDone && events.basebandResult != kIOReturnSuccess);
+                }, basebandDeadline);
+            }
+            // The system can report "connection already exists" instead of success.
+            on_main(^{ basebandConnected = [device isConnected]; });
+            if (!basebandConnected) {
+                IOReturn reason = events.basebandDone ? events.basebandResult : status;
+                set_error(ctx, events.basebandDone || status != kIOReturnSuccess
+                    ? "ACL 底层蓝牙连接失败" : "ACL 底层蓝牙连接超时（保持 iPhone 解锁并靠近 Mac）", reason);
+                goto finish_connect;
+            }
+        }
+        trace_stage(ctx, "ACL 底层连接已建立");
+
+        // Once the ACL is established only, check cached SDP or query the iAP2 UUID.
         on_main(^{ record = [device getServiceRecordForUUID:uuid]; });
-        if (!record) {
+        if (record) {
+            trace_stage(ctx, "SDP：使用系统缓存的 iAP2 服务记录");
+        } else {
+            trace_stage(ctx, "SDP：正在查询 iAP2 UUID");
             on_main(^{ status = [device performSDPQuery:events uuids:@[uuid]]; });
             if (status == kIOReturnSuccess) {
                 double sdpDeadline = MIN(deadline, monotonic_seconds() + SDP_TIMEOUT_SECONDS);
@@ -173,18 +226,20 @@ static void *bt_thread(void *opaque) {
             if (status != kIOReturnSuccess) {
                 set_error(ctx, "iAP2 SDP 服务查询未能启动，且没有缓存的 iAP2 服务记录", status);
             } else if (!events.sdpDone) {
-                set_error(ctx, "iAP2 SDP 查询超时，且没有缓存的 iAP2 服务记录（请解锁 iPhone 并靠近 Mac）", 4);
+                set_error(ctx, "iAP2 SDP 查询超时（ACL 已连接，但 iPhone 未返回服务）", 4);
             } else {
-                set_error(ctx, "设备 SDP 列表中没有 iAP2 RFCOMM 服务 UUID，无法连接", events.sdpResult);
+                set_error(ctx, "设备没有公布 iAP2 RFCOMM 服务 UUID", events.sdpResult);
             }
             goto finish_connect;
         }
+        trace_stage(ctx, "SDP：已找到 iAP2 服务记录");
 
         on_main(^{ status = [record getRFCOMMChannelID:&channelId]; });
         if (status != kIOReturnSuccess || channelId == 0) {
             set_error(ctx, "iAP2 SDP 服务没有可用 RFCOMM channel ID", status);
             goto finish_connect;
         }
+        trace_stage(ctx, "RFCOMM：正在连接 channel %u", (unsigned int)channelId);
         on_main(^{
             IOBluetoothRFCOMMChannel *opened = nil;
             status = [device openRFCOMMChannelAsync:&opened withChannelID:channelId delegate:events];
@@ -203,6 +258,7 @@ static void *bt_thread(void *opaque) {
             set_error(ctx, "RFCOMM 连接被拒绝", events.openResult);
             goto finish_connect;
         }
+        trace_stage(ctx, "RFCOMM 已连接；等待 iAP2 识别及 MFi 认证");
         connected = YES;
 
 finish_connect:
@@ -269,7 +325,7 @@ finish_connect:
                     [channel setDelegate:nil];
                     [channel closeChannel];
                 }
-                if (device && !connected) [device closeConnection];
+                if (device && !connected && openedBaseband) [device closeConnection];
             });
         }
         shutdown(ctx->fdNative, SHUT_RDWR);
@@ -330,7 +386,7 @@ int iap2mac_paired_devices(char *buffer, int capacity) {
             IOBluetoothSDPUUID *uuid = [IOBluetoothSDPUUID uuidWithBytes:IAP2_UUID length:16];
             // pairedDevices may list the same device more than once; one entry per address.
             for (IOBluetoothDevice *device in [IOBluetoothDevice pairedDevices] ?: @[]) {
-                NSString *address = device.addressString ?: @"";
+                NSString *address = [[(device.addressString ?: @"") stringByReplacingOccurrencesOfString:@"-" withString:@":"] uppercaseString];
                 if ([address length] == 0 || [seen containsObject:address]) continue;
                 [seen addObject:address];
                 NSString *name = device.nameOrAddress ?: address;
@@ -340,7 +396,8 @@ int iap2mac_paired_devices(char *buffer, int capacity) {
                     @"name": name,
                     @"paired": @([device isPaired]),
                     @"connected": @([device isConnected]),
-                    @"iap2": @(iap2)
+                    @"iap2": @(iap2),
+                    @"classOfDevice": @([device classOfDevice])
                 }];
             }
         });
@@ -366,8 +423,10 @@ int iap2mac_local_address(char *buffer, int capacity) {
 // Returns a *blocking* local stream-socket file descriptor owned by the caller.
 // -1 means the remote RFCOMM connection was not established; error explains why.
 __attribute__((visibility("default")))
-int iap2mac_open(const char *address, int timeoutMs, char *error, int capacity) {
+int iap2mac_open_with_diagnostics(const char *address, int timeoutMs, char *error, int capacity,
+                                     char *diagnostics, int diagnosticsCapacity) {
     if (error && capacity > 0) error[0] = 0;
+    if (diagnostics && diagnosticsCapacity > 0) diagnostics[0] = 0;
     if (!g_main_loop_running) {
         copy_utf8(@"主线程 runloop 未运行，IOBluetooth 回调无法送达", error, capacity);
         return -1;
@@ -420,6 +479,10 @@ int iap2mac_open(const char *address, int timeoutMs, char *error, int capacity) 
         }
         close(ctx->fdClient);
     }
+    if (diagnostics && diagnosticsCapacity > 0) {
+        strncpy(diagnostics, ctx->trace, (size_t)diagnosticsCapacity - 1);
+        diagnostics[diagnosticsCapacity - 1] = 0;
+    }
     pthread_t worker = ctx->worker; // ctx may be freed by the worker after acknowledgement.
     ctx->callerAck = 1;
     pthread_cond_broadcast(&ctx->cond);
@@ -434,4 +497,10 @@ int iap2mac_open(const char *address, int timeoutMs, char *error, int capacity) 
         free(ctx);
     }
     return result;
+}
+
+// Keep the former ABI so an existing installation can load this native module.
+__attribute__((visibility("default")))
+int iap2mac_open(const char *address, int timeoutMs, char *error, int capacity) {
+    return iap2mac_open_with_diagnostics(address, timeoutMs, error, capacity, NULL, 0);
 }

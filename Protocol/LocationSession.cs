@@ -56,6 +56,8 @@ internal sealed class LocationSession : IDisposable
     /// <summary>Raised on 0x1D02 (true) or 0x1D03 (false, with the offending parameters).</summary>
     public event Action<bool, string>? IdentificationFinished;
 
+    public event Action<string>? AuthenticationFailed;
+
     public bool Authenticated { get; private set; }
 
     public bool Subscribed => _subscribed;
@@ -133,7 +135,9 @@ internal sealed class LocationSession : IDisposable
                     break;
 
                 case 0xAA04:
+                    Authenticated = false;
                     Log.Error("rx 0xAA04 AuthenticationFailed: the phone rejected the certificate or the signature");
+                    AuthenticationFailed?.Invoke("iPhone 拒绝证书或签名");
                     break;
 
                 case 0xAA05:
