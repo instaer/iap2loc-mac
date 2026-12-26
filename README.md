@@ -22,7 +22,7 @@
 
 ## 核查步骤
 
-ACL：先异步建立底层蓝牙连接，再查 SDP；如已有连接则复用。SDP：使用缓存 iAP2 服务记录，或在 ACL 建立后限时查询。根据 SDP 返回的 RFCOMM channel ID 连接。日志记录每个阶段的状态，不以 MFi 成功替代实际定位验证。
+优先读取已配对设备的系统 iAP2 SDP 缓存；如有有效 RFCOMM channel ID，直接通过 IOBluetooth 打开通道（系统负责必要的底层连接）。没有缓存时，限时尝试 ACL，记录启动返回值、回调结果、isConnected 和耗时，再查 SDP；即使 ACL 状态未确认也可尝试系统 SDP。只有实际 RFCOMM 通道打开才判定传输成功，MFi 及定位验证保持原流程。
 
 ```sh
 ./iap2loc devices

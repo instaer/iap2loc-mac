@@ -178,65 +178,93 @@ static void *bt_thread(void *opaque) {
             goto finish_connect;
         }
 
-        // An SDP query is not a reliable way to create the baseband on recent macOS.
-        // Open it asynchronously first. Never close a link that existed before this attempt.
-        trace_stage(ctx, "设备已配对，底层蓝牙连接=%s", basebandConnected ? "已建立" : "未建立");
-        if (!basebandConnected) {
-            openedBaseband = YES;
-            // Authentication of the remote service is still performed by the system;
-            // this call only creates the baseband. MFi authentication is unchanged.
-            on_main(^{ status = [device openConnection:events]; });
-            trace_stage(ctx, "ACL 连接启动：0x%08x", (unsigned int)status);
-            double basebandDeadline = MIN(deadline, monotonic_seconds() + BASEBAND_TIMEOUT_SECONDS);
-            if (status == kIOReturnSuccess) {
-                wait_until(ctx, ^BOOL {
-                    on_main(^{ basebandConnected = [device isConnected]; });
-                    return basebandConnected || (events.basebandDone && events.basebandResult != kIOReturnSuccess);
-                }, basebandDeadline);
-            }
-            // The system can report "connection already exists" instead of success.
-            on_main(^{ basebandConnected = [device isConnected]; });
-            if (!basebandConnected) {
-                IOReturn reason = events.basebandDone ? events.basebandResult : status;
-                set_error(ctx, events.basebandDone || status != kIOReturnSuccess
-                    ? "ACL 底层蓝牙连接失败" : "ACL 底层蓝牙连接超时（保持 iPhone 解锁并靠近 Mac）", reason);
-                goto finish_connect;
-            }
-        }
-        trace_stage(ctx, "ACL 底层连接已建立");
-
-        // Once the ACL is established only, check cached SDP or query the iAP2 UUID.
+        // RFCOMM's documented open API creates the underlying baseband if needed.
+        // A cached *real* service record is therefore enough to attempt the channel;
+        // isConnected can be false between a successful transient ACL and RFCOMM.
+        trace_stage(ctx, "设备已配对，isConnected=%s", basebandConnected ? "true" : "false");
         on_main(^{ record = [device getServiceRecordForUUID:uuid]; });
         if (record) {
-            trace_stage(ctx, "SDP：使用系统缓存的 iAP2 服务记录");
+            trace_stage(ctx, "SDP：已有 iAP2 缓存记录；直接交由 RFCOMM 建立所需底层连接");
         } else {
-            trace_stage(ctx, "SDP：正在查询 iAP2 UUID");
-            on_main(^{ status = [device performSDPQuery:events uuids:@[uuid]]; });
-            if (status == kIOReturnSuccess) {
-                double sdpDeadline = MIN(deadline, monotonic_seconds() + SDP_TIMEOUT_SECONDS);
-                wait_until(ctx, ^BOOL { return events.sdpDone; }, sdpDeadline);
-                if (should_abort(ctx)) {
-                    set_error(ctx, "iAP2 SDP 查询被取消", 4);
+            if (!basebandConnected) {
+                openedBaseband = YES;
+                double aclStarted = monotonic_seconds();
+                // Keep system Bluetooth pairing/accessory authentication unchanged.
+                on_main(^{ status = [device openConnection:events]; });
+                trace_stage(ctx, "ACL 启动状态：0x%08x", (unsigned int)status);
+                if (status == kIOReturnSuccess) {
+                    double basebandDeadline = MIN(deadline, aclStarted + BASEBAND_TIMEOUT_SECONDS);
+                    wait_until(ctx, ^BOOL {
+                        on_main(^{ basebandConnected = [device isConnected]; });
+                        // A successful connectionComplete is also a completion, even if
+                        // isConnected has not updated or the transient link has gone idle.
+                        return basebandConnected || events.basebandDone;
+                    }, basebandDeadline);
+                }
+                on_main(^{
+                    basebandConnected = [device isConnected];
+                    record = [device getServiceRecordForUUID:uuid];
+                });
+                BOOL callbackReceived = events.basebandDone;
+                char callbackState[40];
+                if (callbackReceived)
+                    snprintf(callbackState, sizeof(callbackState), "0x%08x", (unsigned int)events.basebandResult);
+                else
+                    snprintf(callbackState, sizeof(callbackState), "未收到");
+                trace_stage(ctx, "ACL 结果：启动=0x%08x 回调=%s isConnected=%s iAP2缓存=%s 耗时=%.2fs",
+                    (unsigned int)status, callbackState, basebandConnected ? "true" : "false",
+                    record ? "有" : "无", monotonic_seconds() - aclStarted);
+                if (!basebandConnected && !record)
+                    trace_stage(ctx, "ACL 未能确认持续连接；继续尝试系统 SDP，不将其视为认证成功");
+            }
+            if (should_abort(ctx)) {
+                set_error(ctx, "蓝牙连接已取消", kIOReturnAborted);
+                goto finish_connect;
+            }
+            // Check again in case macOS populated the cache during ACL establishment.
+            on_main(^{ record = [device getServiceRecordForUUID:uuid]; });
+            if (record) {
+                trace_stage(ctx, "SDP：ACL 后发现 iAP2 缓存记录");
+            } else {
+                trace_stage(ctx, "SDP：正在查询 iAP2 UUID");
+                double sdpStarted = monotonic_seconds();
+                on_main(^{ status = [device performSDPQuery:events uuids:@[uuid]]; });
+                if (status == kIOReturnSuccess) {
+                    double sdpDeadline = MIN(deadline, sdpStarted + SDP_TIMEOUT_SECONDS);
+                    wait_until(ctx, ^BOOL { return events.sdpDone; }, sdpDeadline);
+                }
+                on_main(^{
+                    record = [device getServiceRecordForUUID:uuid];
+                    basebandConnected = [device isConnected];
+                });
+                char sdpCallbackState[40];
+                if (events.sdpDone)
+                    snprintf(sdpCallbackState, sizeof(sdpCallbackState), "0x%08x", (unsigned int)events.sdpResult);
+                else
+                    snprintf(sdpCallbackState, sizeof(sdpCallbackState), "未收到");
+                trace_stage(ctx, "SDP 结果：启动=0x%08x 回调=%s isConnected=%s 耗时=%.2fs",
+                    (unsigned int)status, sdpCallbackState, basebandConnected ? "true" : "false",
+                    monotonic_seconds() - sdpStarted);
+                if (!record) {
+                    if (should_abort(ctx))
+                        set_error(ctx, "iAP2 SDP 查询被取消", kIOReturnAborted);
+                    else if (status != kIOReturnSuccess)
+                        set_error(ctx, "iAP2 SDP 服务查询未能启动", status);
+                    else if (!events.sdpDone)
+                        set_error(ctx, "iAP2 SDP 查询超时，未收到回调或服务记录", kIOReturnTimeout);
+                    else if (events.sdpResult != kIOReturnSuccess)
+                        set_error(ctx, "iAP2 SDP 查询失败", events.sdpResult);
+                    else
+                        set_error(ctx, "设备 SDP 返回成功但没有公布 iAP2 服务 UUID", kIOReturnNotFound);
                     goto finish_connect;
                 }
             }
-            on_main(^{ record = [device getServiceRecordForUUID:uuid]; });
-        }
-        if (!record) {
-            if (status != kIOReturnSuccess) {
-                set_error(ctx, "iAP2 SDP 服务查询未能启动，且没有缓存的 iAP2 服务记录", status);
-            } else if (!events.sdpDone) {
-                set_error(ctx, "iAP2 SDP 查询超时（ACL 已连接，但 iPhone 未返回服务）", 4);
-            } else {
-                set_error(ctx, "设备没有公布 iAP2 RFCOMM 服务 UUID", events.sdpResult);
-            }
-            goto finish_connect;
         }
         trace_stage(ctx, "SDP：已找到 iAP2 服务记录");
 
         on_main(^{ status = [record getRFCOMMChannelID:&channelId]; });
         if (status != kIOReturnSuccess || channelId == 0) {
-            set_error(ctx, "iAP2 SDP 服务没有可用 RFCOMM channel ID", status);
+            set_error(ctx, "iAP2 SDP 服务没有可用 RFCOMM channel ID", status != kIOReturnSuccess ? status : kIOReturnNotFound);
             goto finish_connect;
         }
         trace_stage(ctx, "RFCOMM：正在连接 channel %u", (unsigned int)channelId);
@@ -249,13 +277,24 @@ static void *bt_thread(void *opaque) {
             set_error(ctx, "无法启动 RFCOMM 通道连接", status);
             goto finish_connect;
         }
-        if (!wait_until(ctx, ^BOOL { return events.openDone; }, deadline)) {
-            set_error(ctx, "RFCOMM 连接超时或被取消", 6);
+        BOOL rfcommCallbackReceived = wait_until(ctx, ^BOOL { return events.openDone; }, deadline);
+        on_main(^{
+            isOpen = [channel isOpen];
+            basebandConnected = [device isConnected];
+        });
+        trace_stage(ctx, "RFCOMM 结果：回调=%s 状态=0x%08x isOpen=%s ACL=%s",
+            rfcommCallbackReceived ? "收到" : "未收到", (unsigned int)events.openResult,
+            isOpen ? "true" : "false", basebandConnected ? "true" : "false");
+        if (should_abort(ctx)) {
+            set_error(ctx, "RFCOMM 连接被取消", kIOReturnAborted);
             goto finish_connect;
         }
-        on_main(^{ isOpen = [channel isOpen]; });
-        if (events.openResult != kIOReturnSuccess || !isOpen) {
-            set_error(ctx, "RFCOMM 连接被拒绝", events.openResult);
+        if (!rfcommCallbackReceived && !isOpen) {
+            set_error(ctx, "RFCOMM 连接超时：未收到回调且通道未打开", kIOReturnTimeout);
+            goto finish_connect;
+        }
+        if ((rfcommCallbackReceived && events.openResult != kIOReturnSuccess) || !isOpen) {
+            set_error(ctx, "RFCOMM 连接未打开", events.openResult != kIOReturnSuccess ? events.openResult : kIOReturnNotOpen);
             goto finish_connect;
         }
         trace_stage(ctx, "RFCOMM 已连接；等待 iAP2 识别及 MFi 认证");
