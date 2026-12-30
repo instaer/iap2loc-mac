@@ -99,9 +99,6 @@ internal static class Program
             config);
         var favorites = new FavoriteStore(config);
 
-        // Let a custom build warm up its identity source before any session starts.
-        IdentitySource.Prime();
-
         using var server = new WebServer(port, manager, favorites);
         server.Start();
 

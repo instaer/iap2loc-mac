@@ -42,8 +42,8 @@ internal sealed class MfiSigner : IDisposable
         return FromMaterial(File.ReadAllBytes(keyPath), File.ReadAllBytes(certificatePath));
     }
 
-    /// <summary>Builds a signer from in-memory material, used by the embedded identity path.</summary>
-    public static MfiSigner FromMaterial(byte[] pk8, byte[] certificate)
+    /// <summary>Imports the material read from the configured files.</summary>
+    private static MfiSigner FromMaterial(byte[] pk8, byte[] certificate)
     {
         var key = ECDsa.Create();
         try

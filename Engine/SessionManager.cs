@@ -163,7 +163,6 @@ internal sealed class SessionManager : IDisposable
         return new
         {
             lastConnectionError,
-            warning = IdentitySource.Warning,
             identity = new
             {
                 name = Profile.Name,

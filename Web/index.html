@@ -115,7 +115,6 @@
   <button id="stopAll" class="danger mini">停止全部</button>
 </header>
 
-<div id="buildWarning" class="banner" style="display:none"></div>
 
 <main>
   <div id="map"></div>
@@ -1245,7 +1244,6 @@ function pillState(state) {
   if (oldActive !== S.sessions.map(s => s.address).join(',')) renderDevices();
   if (!connectingDevice && state.lastConnectionError) el('deviceStatus').textContent = state.lastConnectionError;
   else if (S.sessions.some(s => s.subscribed && s.authenticated)) el('deviceStatus').textContent = 'MFi 已认证，iPhone 已订阅定位。';
-  renderWarning(state.warning);
   renderIdentity(state.identity);
 }
 
@@ -1256,19 +1254,6 @@ function renderIdentity(identity) {
   el('identityText').title = identity.adapter
     ? '蓝牙地址 ' + identity.adapter + '\n' + (identity.path || '')
     : (identity.path || '');
-}
-
-function renderWarning(text) {
-  const box = el('buildWarning');
-  if (!text) {
-    box.style.display = 'none';
-    box.textContent = '';
-    return;
-  }
-  const html = escapeHtml(text)
-    .replace(/(https?:\/\/[^\s）)]+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
-  box.innerHTML = html;
-  box.style.display = 'block';
 }
 
 async function pollState() {

@@ -67,8 +67,7 @@ internal sealed class WebServer : IDisposable
         _manager = manager;
         _favorites = favorites;
         _index = LoadIndex();
-        // The console manages private local settings and controls Bluetooth sessions.
-        _listener = new TcpListener(IPAddress.Loopback, port);
+        _listener = new TcpListener(IPAddress.Any, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         Log.Emitted += OnLog;

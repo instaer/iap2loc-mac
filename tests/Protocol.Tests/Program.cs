@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Iap2Loc.Protocol;
 using Iap2Loc.Transport;
 
@@ -117,6 +118,41 @@ Check("cold-start remaining wait covers the pause without busy-looping",
     TrackMotion.ColdStartRemainingMs(5000, 2600) == 2400 &&
     TrackMotion.ColdStartRemainingMs(5000, 5000) == 0 &&
     TrackMotion.ColdStartRemainingMs(0, 5000) == 0);
+
+// ---- Direct file-based identity loading ----------------------------------------------------
+// Synthetic P-256 test key and non-certificate fixture. Neither is a real MFi identity.
+var fixture = Path.Combine(Path.GetTempPath(), "iap2loc-signer-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    using var testKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var digest = RandomNumberGenerator.GetBytes(32);
+    var dummyCertificate = new byte[] { 1, 2, 3, 4 };
+    var privateBytes = testKey.ExportPkcs8PrivateKey();
+    try
+    {
+        foreach (var subfolder in new[] { "first", "second" })
+        {
+            var folder = Path.Combine(fixture, subfolder);
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(Path.Combine(folder, "identity.pk8"), privateBytes);
+            File.WriteAllBytes(Path.Combine(folder, "certificate.p7b"), dummyCertificate);
+            using var signer = IdentitySource.Resolve(folder, out _);
+            Check($"file identity loads from {subfolder}", signer is not null &&
+                signer.Certificate.SequenceEqual(dummyCertificate) &&
+                testKey.VerifyHash(digest, signer.SignChallenge(digest),
+                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+        }
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(privateBytes);
+    }
+    Check("empty directory configuration uses no identity", IdentitySource.Resolve(null, out _) is null);
+}
+finally
+{
+    if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true);
+}
 
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? "all protocol checks passed" : $"{failures} check(s) failed");

@@ -109,6 +109,12 @@ stop_server() {
 }
 
 start_server
+# Assert the packaged server binds all IPv4 interfaces, not only loopback.
+lsof -nP -a -p "$server_pid" -iTCP:"$PORT" -sTCP:LISTEN | grep -F "*:$PORT (LISTEN)"
+lan_ip="$(ifconfig | awk '$1 == "inet" && $2 !~ /^127\./ && !found { print $2; found=1 }')"
+if [[ -n "$lan_ip" ]]; then
+  curl --noproxy '*' --silent --show-error --fail --max-time 5 "http://$lan_ip:$PORT/api/state" > /dev/null
+fi
 curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$PORT/" -o "$HTML"
 grep -qi html "$HTML"
 curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$PORT/api/state" -o "$STATE"
@@ -154,4 +160,4 @@ mfi_save "" | assert_mfi "" false
 stop_server
 start_server
 mfi_get | assert_mfi "" false
-echo "PASS: $ARCH DMG hashes, mount, signatures, architecture, CLI, web/API and MFi directory save, restart, replace, missing files and clear."
+echo "PASS: $ARCH DMG hashes, mount, signatures, architecture, CLI, LAN listener, web/API and MFi directory save, restart, replace, missing files and clear."

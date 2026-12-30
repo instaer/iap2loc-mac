@@ -86,13 +86,15 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## macOS Apple Silicon
 
-          - 本地 Web 控制台支持保存 MFi 身份目录，重启自动恢复，可更换或清空。
+          - 恢复 Web 控制台局域网访问（无需登录，建议仅在可信网络使用）。
+          - 移除未启用的自定义 MFi 身份提供器接口，程序直接读取获授权的本地证书与私钥，不做 Mac 硬件绑定。
+          - MFi 身份目录支持保存、重启恢复、更换或清空。
           - 仅检查目录中的证书和私钥文件是否存在；不包含、不上传任何 MFi 身份材料。
           - 保留已验证的蓝牙配对、RFCOMM 连接、iAP2 识别及设备筛选修复。
           - 正式安装包使用 ad-hoc 签名，未经 Apple 公证。
 
           下载 `iap2loc-mac-arm64.dmg`，将 App 拖入应用程序，启动后填写获授权使用的本地 MFi 目录。
-          自动化构建、协议测试、DMG 校验及本地 Web 配置持久化测试通过；真实 MFi 认证与定位效果仍需在自己的 Mac 和 iPhone 上验证。
+          自动化构建、协议测试、DMG 校验、局域网监听及 Web 配置持久化测试通过；真实 MFi 认证与定位效果仍需在自己的 Mac 和 iPhone 上验证。
           EOF
           gh release create "$TAG" dist/iap2loc-mac-arm64.dmg dist/libiap2macbt.dylib dist/iap2loc-bt-probe dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
