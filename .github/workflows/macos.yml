@@ -49,16 +49,11 @@ jobs:
           set -euo pipefail
           bash scripts/package-macos.sh arm64 dist/iap2loc-mac-arm64.dmg
           bash scripts/smoke-macos.sh dist/iap2loc-mac-arm64.dmg arm64
-          cp build/macos-arm64/dmg-root/iap2loc-mac.app/Contents/MacOS/libiap2macbt.dylib dist/
-          cp build/macos-arm64/dmg-root/iap2loc-mac.app/Contents/MacOS/iap2loc-bt-probe dist/
-          (cd dist && shasum -a 256 libiap2macbt.dylib iap2loc-bt-probe >> SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: iap2loc-mac-arm64
           path: |
             dist/iap2loc-mac-arm64.dmg
-            dist/libiap2macbt.dylib
-            dist/iap2loc-bt-probe
             dist/SHA256SUMS
           retention-days: 14
           if-no-files-found: error
@@ -95,11 +90,11 @@ jobs:
           Download `iap2loc-mac-arm64.dmg` and drag the app into Applications.
           Automated build, protocol and packaged web/API tests passed. The app is ad-hoc signed, not notarized. iPhone MFi acceptance and actual auto-update on an installed Mac still need device verification.
           EOF
-          gh release create "$TAG" dist/iap2loc-mac-arm64.dmg dist/libiap2macbt.dylib dist/iap2loc-bt-probe dist/SHA256SUMS \
+          gh release create "$TAG" dist/iap2loc-mac-arm64.dmg dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "$TAG" --notes-file release-notes.md
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,url |
-            jq -e '.isDraft == false and .isPrerelease == false and ([.assets[].name] | contains(["iap2loc-mac-arm64.dmg","libiap2macbt.dylib","iap2loc-bt-probe","SHA256SUMS"]))'
+            jq -e '.isDraft == false and .isPrerelease == false and ([.assets[].name] | sort == ["SHA256SUMS","iap2loc-mac-arm64.dmg"])'
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$TAG"
 
   cleanup-test-releases:
@@ -122,3 +117,83 @@ jobs:
             gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
           done
           test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name | startswith("test-")) | .tag_name')"
+
+  normalize-release-history:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && contains(github.event.head_commit.message, '[release-history-maintenance]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Translate existing release notes and keep only DMG and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          cat > "$work/v0.2.0.md" <<'EOF'
+          ## macOS Apple Silicon
+
+          - Save, restore, replace, or clear the local MFi identity directory.
+          - Retain the Bluetooth pairing, RFCOMM, iAP2 identification, and device-filtering fixes.
+          - Check for the required identity files locally; no MFi credentials are bundled or uploaded.
+
+          Download `iap2loc-mac-arm64.dmg` and move the app to Applications.
+          Automated build, protocol, DMG, and configuration-persistence tests passed. The app is ad-hoc signed, not Apple-notarized. Actual MFi authentication and location require device testing.
+          EOF
+          cat > "$work/v0.2.1.md" <<'EOF'
+          ## macOS Apple Silicon
+
+          - Restore web console access over the local network.
+          - Remove the unused custom identity-provider interface; load authorized MFi credentials directly from local files without Mac hardware binding.
+          - Keep the saved MFi directory and Bluetooth connection fixes.
+
+          Download `iap2loc-mac-arm64.dmg` and move the app to Applications.
+          Automated build, protocol, DMG, LAN-listener, and configuration-persistence tests passed. The app is ad-hoc signed, not Apple-notarized. Actual MFi authentication and location require device testing.
+          EOF
+          cat > "$work/v0.3.0.md" <<'EOF'
+          ## macOS Apple Silicon
+
+          - Validate the certificate format and validity dates, P-256 private key, key matching, and signing when saving the MFi directory.
+          - Add in-app updates from public GitHub Releases with SHA256 and bundle-signature verification, automatic replacement, and restart.
+          - Preserve local configuration without keeping previous app versions.
+          - Simplify the English documentation.
+
+          Download `iap2loc-mac-arm64.dmg` and move the app to Applications.
+          Automated build, protocol, DMG, and web/API tests passed. The app is ad-hoc signed, not Apple-notarized. Real iPhone MFi acceptance and the complete in-app update flow still require device testing.
+          EOF
+
+          for tag in v0.2.0 v0.2.1 v0.3.0; do
+            echo "Updating $tag"
+            mkdir -p "$work/$tag/original" "$work/$tag/new"
+            api="repos/$GITHUB_REPOSITORY/releases/tags/$tag"
+            gh api "$api" > "$work/$tag/release.json"
+            jq -e '.draft == false and .prerelease == false' "$work/$tag/release.json"
+            dmg_digest="$(jq -r '.assets[] | select(.name == "iap2loc-mac-arm64.dmg") | .digest' "$work/$tag/release.json")"
+            [[ "$dmg_digest" =~ ^sha256:[a-fA-F0-9]{64}$ ]]
+            dmg_hash="${dmg_digest#sha256:}"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$work/$tag/original"
+            existing="$(awk '$2 == "iap2loc-mac-arm64.dmg" || $2 == "*iap2loc-mac-arm64.dmg" {print $1}' "$work/$tag/original/SHA256SUMS")"
+            test "$existing" = "$dmg_hash"
+            printf '%s  iap2loc-mac-arm64.dmg\n' "$dmg_hash" > "$work/$tag/new/SHA256SUMS"
+
+            # Keep the original DMG. Replace only its manifest and the release text.
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$work/$tag.md"
+            gh release upload "$tag" "$work/$tag/new/SHA256SUMS" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$work/$tag/new" --clobber
+            test "$(cat "$work/$tag/new/SHA256SUMS")" = "$(printf '%s  iap2loc-mac-arm64.dmg' "$dmg_hash")"
+
+            # Remove only the two duplicate standalone files; they remain inside the DMG.
+            for name in iap2loc-bt-probe libiap2macbt.dylib; do
+              asset_id="$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .id' "$work/$tag/release.json")"
+              if [[ -n "$asset_id" ]]; then
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+              fi
+            done
+            gh api "$api" | jq -e --arg digest "$dmg_digest" '
+              .draft == false and .prerelease == false and
+              ([.assets[].name] | sort == ["SHA256SUMS", "iap2loc-mac-arm64.dmg"]) and
+              ([.assets[] | select(.name == "iap2loc-mac-arm64.dmg") | .digest] == [$digest])'
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v0.3.0"
