@@ -233,7 +233,8 @@
             </select>
           </div>
           <div class="row"><label>卫星数</label><input id="satellites" type="number" min="0" max="99" step="1" value="14" /></div>
-          <div class="row"><label>MFi密钥</label><input id="identity" placeholder="留空 = 使用已保存的身份（没有则认证不通过）" /></div>
+          <div class="row"><label for="identity">MFi 目录</label><input id="identity" placeholder="certificate.p7b 和 identity.pk8 所在目录" disabled autocomplete="off" spellcheck="false" /><button id="saveMfiDirectory" disabled>保存</button></div>
+          <div class="hint" id="mfiStatus" role="status">正在读取本地配置…</div>
           <div class="row"><label>传输</label>
             <select id="transport">
               <option value="bt">蓝牙 RFCOMM</option>
@@ -307,7 +308,7 @@ const S = {
   route: [],
   pathSpeed: 5,
   pathLoop: true,
-  rate: 250, identity: '', transport: 'bt', host: '127.0.0.1', port: 8738,
+  rate: 250, transport: 'bt', host: '127.0.0.1', port: 8738,
   datum: 'wgs', sessions: [], devices: [], favorites: [], editing: false
 };
 
@@ -793,7 +794,6 @@ function readInputs() {
   S.pathSpeed = num('pathSpeed', 5);
   S.pathLoop = el('pathLoop').checked;
   S.rate = num('rate', 250);
-  S.identity = el('identity').value.trim();
   S.transport = el('transport').value;
   S.host = el('host').value.trim();
   S.port = num('port', 8738);
@@ -998,6 +998,58 @@ async function getJson(path) {
   try { return await (await fetch(path)).json(); } catch (error) { return null; }
 }
 
+let mfiLoaded = false, mfiSaving = false, savedMfiDirectory = '';
+
+function renderMfiSettings(settings) {
+  savedMfiDirectory = settings.directory || '';
+  el('identity').value = savedMfiDirectory;
+  el('mfiStatus').textContent = savedMfiDirectory
+    ? (settings.filesPresent ? '目录已保存 · 已找到两个文件（未验证认证）' : '目录已保存，但文件缺失，请更换或清空。')
+    : '未配置 MFi 身份，可测试蓝牙连接。填写目录后保存；清空后保存可移除配置。';
+}
+
+async function loadMfiSettings() {
+  const settings = await getJson('/api/mfi-config');
+  if (!settings || !('directory' in settings)) {
+    el('mfiStatus').textContent = '读取配置失败，请刷新页面重试。';
+    return;
+  }
+  mfiLoaded = true;
+  renderMfiSettings(settings);
+  el('identity').disabled = false;
+  el('saveMfiDirectory').disabled = false;
+}
+
+async function saveMfiSettings() {
+  if (!mfiLoaded || mfiSaving) return false;
+  mfiSaving = true;
+  el('identity').disabled = true;
+  el('saveMfiDirectory').disabled = true;
+  try {
+    const result = await postJson('/api/mfi-config', { directory: el('identity').value.trim() });
+    if (!result?.ok) {
+      const error = result?.error || '配置保存失败';
+      el('mfiStatus').textContent = error + '（原配置未更改）';
+      notify(error, 'error');
+      return false;
+    }
+    renderMfiSettings(result.settings);
+    return true;
+  } finally {
+    mfiSaving = false;
+    el('identity').disabled = false;
+    el('saveMfiDirectory').disabled = false;
+  }
+}
+
+el('saveMfiDirectory').addEventListener('click', saveMfiSettings);
+el('identity').addEventListener('input', () => {
+  el('mfiStatus').textContent = '目录已修改，点击保存或连接时自动保存。';
+});
+el('identity').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); saveMfiSettings(); }
+});
+
 let connectingDevice = false;
 let deviceLoadToken = 0;
 
@@ -1058,6 +1110,7 @@ el('deviceSelect').addEventListener('change', () => {
 
 el('addDevice').addEventListener('click', async () => {
   if (connectingDevice) return;
+  if (!mfiLoaded || mfiSaving) { notify('请等待 MFi 配置读取或保存完成；读取失败请刷新页面。', 'error'); return; }
   readInputs();
   const bluetooth = S.transport === 'bt';
   const mac = el('deviceSelect').value;
@@ -1068,6 +1121,10 @@ el('addDevice').addEventListener('click', async () => {
   el('addDevice').textContent = '连接中…';
   el('deviceStatus').textContent = '正在建立连接，请保持 iPhone 解锁并靠近 Mac。';
   try {
+    if (el('identity').value.trim() !== savedMfiDirectory && !(await saveMfiSettings())) {
+      el('deviceStatus').textContent = '请先检查 MFi 目录。';
+      return;
+    }
     if (!(await applyTarget({ tolerateEmptyRoute: true }))) {
       el('deviceStatus').textContent = '请先检查定位设置。';
       return;
@@ -1075,7 +1132,7 @@ el('addDevice').addEventListener('click', async () => {
     const result = await postJson('/api/sessions', {
       transport: S.transport, mac: bluetooth ? mac : null,
       host: bluetooth ? null : S.host, port: bluetooth ? null : S.port,
-      identity: S.identity, rate: S.rate,
+      rate: S.rate,
       label: bluetooth ? (device?.name || mac) : (S.host + ':' + S.port)
     });
     if (!result?.ok) {
@@ -1302,6 +1359,7 @@ markClean();
 try { logVisible = localStorage.getItem('iap2loc.showLog') === '1'; } catch (error) { logVisible = false; }
 setLogVisible(logVisible);
 
+loadMfiSettings();
 loadDevices();
 loadFavorites();
 pollState();

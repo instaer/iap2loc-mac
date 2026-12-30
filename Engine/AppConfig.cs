@@ -32,6 +32,9 @@ internal sealed class AppConfig
 
     public List<Favorite> Favorites { get; set; } = new();
 
+    // Persist only the local folder path; never copy or serialize identity material.
+    public string? MfiIdentityDirectory { get; set; }
+
     /// <summary>Runtime switch for --fixed-identity; never written to the file.</summary>
     [JsonIgnore]
     public bool RotateIdentityOnStart { get; set; } = true;
@@ -134,6 +137,55 @@ internal sealed class AppConfig
         }
     }
 
+    public MfiDirectoryState MfiDirectorySnapshot()
+    {
+        lock (_gate)
+        {
+            return new MfiDirectoryState(MfiIdentityDirectory, HasMfiFiles(MfiIdentityDirectory));
+        }
+    }
+
+    public MfiDirectoryState SetMfiIdentityDirectory(string directory)
+    {
+        string? normalized = null;
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            var input = directory.Trim();
+            if (input == "~" || input.StartsWith("~/", StringComparison.Ordinal))
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                input = input == "~" ? home : Path.Combine(home, input[2..]);
+            }
+
+            if (!Path.IsPathFullyQualified(input))
+                throw new ArgumentException("请输入 Mac 上的绝对目录路径（支持 ~/）。");
+
+            normalized = Path.GetFullPath(input);
+            if (!HasMfiFiles(normalized))
+                throw new ArgumentException("目录中需要同时存在 certificate.p7b 和 identity.pk8。");
+        }
+
+        lock (_gate)
+        {
+            var previous = MfiIdentityDirectory;
+            MfiIdentityDirectory = normalized;
+            if (!SaveLocked())
+            {
+                MfiIdentityDirectory = previous;
+                throw new InvalidOperationException("无法保存本地配置，请检查配置目录权限。");
+            }
+
+            return new MfiDirectoryState(normalized, HasMfiFiles(normalized));
+        }
+    }
+
+    private static bool HasMfiFiles(string? directory) =>
+        !string.IsNullOrWhiteSpace(directory) &&
+        File.Exists(Path.Combine(directory, "certificate.p7b")) &&
+        File.Exists(Path.Combine(directory, "identity.pk8"));
+
+    public sealed record MfiDirectoryState(string? Directory, bool FilesPresent);
+
     public IReadOnlyList<Favorite> FavoritesSnapshot()
     {
         lock (_gate)
@@ -176,8 +228,9 @@ internal sealed class AppConfig
         }
     }
 
-    private void SaveLocked()
+    private bool SaveLocked()
     {
+        var temporaryPath = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             var directory = Path.GetDirectoryName(FilePath);
@@ -186,11 +239,18 @@ internal sealed class AppConfig
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(this, Json));
+            File.Move(temporaryPath, FilePath, overwrite: true);
+            return true;
         }
         catch (Exception ex)
         {
             Log.Warn($"配置保存失败（{FilePath}）：{ex.Message}");
+            return false;
+        }
+        finally
+        {
+            try { File.Delete(temporaryPath); } catch { /* Best-effort cleanup. */ }
         }
     }
 }

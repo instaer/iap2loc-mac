@@ -22,6 +22,10 @@ internal sealed class SessionManager : IDisposable
 
     public LocationTarget Target { get; }
 
+    public AppConfig.MfiDirectoryState MfiDirectory => _config.MfiDirectorySnapshot();
+
+    public AppConfig.MfiDirectoryState SetMfiDirectory(string directory) => _config.SetMfiIdentityDirectory(directory);
+
     /// <summary>Identity handed to new sessions. Existing sessions keep the one they started with.</summary>
     public AccessoryProfile Profile => _config.EffectiveProfile;
 

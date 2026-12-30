@@ -11,8 +11,8 @@ fi
 DMG="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ARCH="$2"
 case "$ARCH" in
-  arm64) APP_NAME="iap2loc (Apple Silicon).app"; OS_ARCH="arm64" ;;
-  x64) APP_NAME="iap2loc (Intel).app"; OS_ARCH="x86_64" ;;
+  arm64) OS_ARCH="arm64" ;;
+  x64) OS_ARCH="x86_64" ;;
   *) echo "Unknown architecture: $ARCH" >&2; exit 2 ;;
 esac
 
@@ -32,6 +32,8 @@ MOUNT="$(mktemp -d -t iap2loc-smoke)"
 LOG="$(mktemp -t iap2loc-http)"
 HTML="$(mktemp -t iap2loc-html)"
 STATE="$(mktemp -t iap2loc-state)"
+CONFIG_DIR="$(mktemp -d -t iap2loc-config)"
+CONFIG="$CONFIG_DIR/iap2loc.json"
 server_pid=""
 cleanup() {
   if [[ -n "$server_pid" ]]; then
@@ -39,7 +41,7 @@ cleanup() {
     wait "$server_pid" 2>/dev/null || true
   fi
   hdiutil detach -quiet "$MOUNT" >/dev/null 2>&1 || true
-  rm -rf "$MOUNT"
+  rm -rf "$MOUNT" "$CONFIG_DIR"
   rm -f "$LOG" "$HTML" "$STATE"
 }
 trap cleanup EXIT
@@ -57,11 +59,8 @@ for bundle in "$MOUNT"/*.app; do
 done
 test "$app_count" -ge 1
 
-APP="$MOUNT/$APP_NAME"
-if [[ ! -d "$APP" ]]; then
-  APP="$(find "$MOUNT" -maxdepth 1 -name '*.app' -print -quit)"
-fi
-test -n "$APP"
+APP="$MOUNT/iap2loc-mac.app"
+test -d "$APP"
 BIN="$APP/Contents/MacOS/iap2loc"
 test -x "$BIN"
 test -f "$APP/Contents/MacOS/libiap2macbt.dylib"
@@ -80,30 +79,79 @@ lipo -archs "$PROBE" | grep -q "$OS_ARCH"
 "$PROBE" --help | grep -q fresh-sync
 # Do not assume a physical Bluetooth adapter or paired iPhone on GitHub runners.
 
-PORT=18739
-IAP2LOC_NO_BROWSER=1 "$BIN" serve --port "$PORT" > "$LOG" 2>&1 &
-server_pid=$!
-ready=0
-for ((tries=0; tries<50; tries++)); do
-  if curl --silent --fail --max-time 2 "http://127.0.0.1:$PORT/api/state" > /dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  if ! kill -0 "$server_pid" 2>/dev/null; then
-    echo "Web server exited unexpectedly" >&2
-    cat "$LOG" >&2
-    exit 1
-  fi
-  sleep 0.25
-done
-if [[ "$ready" -ne 1 ]]; then
+PORT=18738
+
+start_server() {
+  PORT=$((PORT + 1))
+  BASE="http://127.0.0.1:$PORT"
+  IAP2LOC_NO_BROWSER=1 "$BIN" serve --port "$PORT" --config "$CONFIG" > "$LOG" 2>&1 &
+  server_pid=$!
+  for ((tries=0; tries<50; tries++)); do
+    if curl --silent --fail --max-time 2 "$BASE/api/state" > /dev/null 2>&1; then
+      return 0
+    fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      echo "Web server exited unexpectedly" >&2
+      cat "$LOG" >&2
+      exit 1
+    fi
+    sleep 0.25
+  done
   echo "Web server did not become ready" >&2
   cat "$LOG" >&2
   exit 1
-fi
+}
+
+stop_server() {
+  kill "$server_pid"
+  wait "$server_pid" 2>/dev/null || true
+  server_pid=""
+}
+
+start_server
 curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$PORT/" -o "$HTML"
 grep -qi html "$HTML"
 curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$PORT/api/state" -o "$STATE"
 python3 -m json.tool "$STATE" > /dev/null
 
-echo "PASS: $ARCH DMG hashes, mount, signatures, architecture, CLI, web/API."
+# Exercise path persistence with empty placeholder files, never real credentials.
+grep -q 'id="saveMfiDirectory"' "$HTML"
+mfi_get() { curl --silent --show-error --fail --max-time 5 "$BASE/api/mfi-config"; }
+mfi_save() {
+  python3 -c 'import json,sys; print(json.dumps({"directory":sys.argv[1]}))' "$1" |
+    curl --silent --show-error --fail --max-time 5 -H 'Content-Type: application/json' \
+      --data-binary @- "$BASE/api/mfi-config"
+}
+assert_mfi() {
+  python3 -c 'import json,sys; r=json.load(sys.stdin); r=r.get("settings",r); assert r["directory"] == (sys.argv[1] or None),r; assert r["filesPresent"] == (sys.argv[2]=="true"),r' "$1" "$2"
+}
+A="$CONFIG_DIR/identity first"
+B="$CONFIG_DIR/identity second"
+mkdir -p "$A" "$B"
+touch "$A/certificate.p7b" "$A/identity.pk8" "$B/certificate.p7b" "$B/identity.pk8"
+
+mfi_get | assert_mfi "" false
+mfi_save "$A" | assert_mfi "$A" true
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["mfiIdentityDirectory"] == sys.argv[2]' "$CONFIG" "$A"
+stop_server
+start_server
+mfi_get | assert_mfi "$A" true
+
+mfi_save "$CONFIG_DIR/missing" | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"] is False'
+mfi_get | assert_mfi "$A" true
+mfi_save "$B" | assert_mfi "$B" true
+stop_server
+start_server
+mfi_get | assert_mfi "$B" true
+
+rm "$B/identity.pk8"
+mfi_get | assert_mfi "$B" false
+curl --silent --show-error --fail --max-time 5 -H 'Content-Type: application/json' \
+  -d '{"transport":"tcp","host":"127.0.0.1","port":1}' "$BASE/api/sessions" |
+  python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is False and "MFi" in r["error"],r'
+
+mfi_save "" | assert_mfi "" false
+stop_server
+start_server
+mfi_get | assert_mfi "" false
+echo "PASS: $ARCH DMG hashes, mount, signatures, architecture, CLI, web/API and MFi directory save, restart, replace, missing files and clear."

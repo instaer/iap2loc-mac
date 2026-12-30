@@ -31,7 +31,9 @@ OUTPUT="$OUTDIR/$(basename "$OUTPUT")"
 
 WORK="$ROOT/build/macos-$ARCH"
 STAGE="$WORK/dmg-root"
-APP="$STAGE/iap2loc-mac-test.app"
+APP="$STAGE/iap2loc-mac.app"
+VERSION="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' Iap2Loc.csproj)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 rm -rf "$WORK"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -67,11 +69,11 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleExecutable</key><string>iap2loc</string>
   <key>CFBundleIdentifier</key><string>local.iap2loc.macos.test.$ARCH</string>
-  <key>CFBundleName</key><string>iap2loc-mac-test</string>
-  <key>CFBundleDisplayName</key><string>iap2loc macOS Test ($LABEL)</string>
+  <key>CFBundleName</key><string>iap2loc-mac</string>
+  <key>CFBundleDisplayName</key><string>iap2loc macOS ($LABEL)</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.1</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -95,7 +97,7 @@ cp "$WORK/build-revision.txt" "$STAGE/build-revision.txt"
 git archive --format=tar HEAD | gzip -9 > "$STAGE/source.tar.gz"
 
 hdiutil create -ov -format UDZO -fs HFS+ \
-    -volname "iap2loc macOS Test ($LABEL)" -srcfolder "$STAGE" "$OUTPUT"
+    -volname "iap2loc macOS ($LABEL)" -srcfolder "$STAGE" "$OUTPUT"
 hdiutil verify "$OUTPUT"
 
 (

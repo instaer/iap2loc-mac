@@ -67,7 +67,8 @@ internal sealed class WebServer : IDisposable
         _manager = manager;
         _favorites = favorites;
         _index = LoadIndex();
-        _listener = new TcpListener(IPAddress.Parse("0.0.0.0"), port);
+        // The console manages private local settings and controls Bluetooth sessions.
+        _listener = new TcpListener(IPAddress.Loopback, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         Log.Emitted += OnLog;
@@ -155,6 +156,14 @@ internal sealed class WebServer : IDisposable
                         RespondJson(stream, ApplyTarget(body));
                         return;
 
+                    case "/api/mfi-config" when method == "GET":
+                        RespondJson(stream, _manager.MfiDirectory);
+                        return;
+
+                    case "/api/mfi-config" when method == "POST":
+                        RespondJson(stream, SaveMfiDirectory(body));
+                        return;
+
                     case "/api/sessions" when method == "POST":
                         RespondJson(stream, StartSession(body));
                         return;
@@ -229,6 +238,26 @@ internal sealed class WebServer : IDisposable
         return new { ok = true, target = _manager.Target.Snapshot() };
     }
 
+    private object SaveMfiDirectory(string body)
+    {
+        var payload = Deserialize<MfiDirectoryPayload>(body);
+        if (payload?.Directory is null)
+            return new { ok = false, error = "请求格式错误" };
+
+        try
+        {
+            return new { ok = true, settings = _manager.SetMfiDirectory(payload.Directory) };
+        }
+        catch (ArgumentException ex)
+        {
+            return new { ok = false, error = ex.Message };
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or NotSupportedException)
+        {
+            return new { ok = false, error = "目录无效或本地配置无法保存，请检查路径和权限。" };
+        }
+    }
+
     private object StartSession(string body)
     {
         var payload = Deserialize<StartSessionPayload>(body);
@@ -243,13 +272,20 @@ internal sealed class WebServer : IDisposable
             return new { ok = false, error = "请先选择设备" };
         }
 
+        var saved = _manager.MfiDirectory;
+        var directory = string.IsNullOrWhiteSpace(payload.Identity) ? saved.Directory : payload.Identity;
+        if (string.IsNullOrWhiteSpace(payload.Identity) && saved.Directory is not null && !saved.FilesPresent)
+        {
+            return new { ok = false, error = "已保存的 MFi 目录缺少文件，请重新配置或清空目录。" };
+        }
+
         var request = new RunRequest
         {
             Transport = transport,
             Mac = payload.Mac,
             Host = payload.Host,
             Port = payload.Port ?? 0,
-            IdentityDirectory = payload.Identity,
+            IdentityDirectory = directory,
             Rate = payload.Rate ?? 250,
             Label = string.IsNullOrWhiteSpace(payload.Label) ? (payload.Mac ?? "iPhone") : payload.Label!,
         };
@@ -785,6 +821,11 @@ internal sealed class WebServer : IDisposable
 
         /// <summary>GPX timestamp in epoch milliseconds.</summary>
         public double? Time { get; set; }
+    }
+
+    private sealed class MfiDirectoryPayload
+    {
+        public string? Directory { get; set; }
     }
 
     private sealed class StartSessionPayload
