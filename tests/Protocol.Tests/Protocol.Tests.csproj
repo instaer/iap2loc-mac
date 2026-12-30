@@ -19,6 +19,7 @@
     <Compile Include="..\..\Protocol\TrackMotion.cs" Link="Protocol\TrackMotion.cs" />
     <Compile Include="..\..\Protocol\IdentitySource.cs" Link="Protocol\IdentitySource.cs" />
     <Compile Include="..\..\Protocol\MfiSigner.cs" Link="Protocol\MfiSigner.cs" />
+    <Compile Include="..\..\Engine\AppUpdater.cs" Link="Engine\AppUpdater.cs" />
   </ItemGroup>
 
 </Project>

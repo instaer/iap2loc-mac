@@ -108,13 +108,15 @@
 <body>
 <header>
   <h1>iAP2 定位控制台</h1>
+  <span class="chip" id="appVersion">版本 —</span>
+  <button id="updateApp" class="mini" disabled>检查更新</button>
   <span class="chip warn" id="dirtyChip" style="display:none">有未应用的修改</span>
   <div class="spacer"></div>
   <button id="apply" class="primary mini" disabled>应用修改</button>
   <button id="favorite" class="mini">收藏当前</button>
   <button id="stopAll" class="danger mini">停止全部</button>
 </header>
-
+<div id="updateStatus" class="hint" role="status" aria-live="polite" style="display:none;padding:4px 14px;margin:0;background:var(--panel);border-bottom:1px solid var(--line)"></div>
 
 <main>
   <div id="map"></div>
@@ -997,14 +999,60 @@ async function getJson(path) {
   try { return await (await fetch(path)).json(); } catch (error) { return null; }
 }
 
+let updateState = null, initialAppVersion = null, showUpdateStatus = false, updateRequest = false;
+
+function renderUpdate(state) {
+  if (!state?.currentVersion) return;
+  if (initialAppVersion && initialAppVersion !== state.currentVersion) {
+    window.location.reload();
+    return;
+  }
+  initialAppVersion = state.currentVersion;
+  updateState = state;
+  el('appVersion').textContent = 'v' + state.currentVersion;
+  const busy = ['checking', 'downloading', 'verifying', 'restarting'].includes(state.phase);
+  el('updateApp').disabled = busy || updateRequest;
+  el('updateApp').textContent = busy ? '处理中…' : state.canUpdate ? '更新 v' + state.latestVersion : '检查更新';
+  if (state.phase !== 'idle' || showUpdateStatus || state.message !== '点击检查更新。') {
+    const status = el('updateStatus');
+    status.style.display = 'block';
+    status.style.color = state.phase === 'error' ? 'var(--bad)' : 'var(--muted)';
+    status.textContent = state.message;
+  }
+}
+
+async function pollUpdate() {
+  const state = await getJson('/api/update/status');
+  if (state) renderUpdate(state);
+  else if (updateState?.phase === 'restarting') el('updateStatus').textContent = '正在重启，等待新版应用上线…';
+}
+
+el('updateApp').addEventListener('click', async () => {
+  if (!updateState || updateRequest) return;
+  updateRequest = true;
+  showUpdateStatus = true;
+  el('updateApp').disabled = true;
+  try {
+    const result = await postJson(updateState.canUpdate ? '/api/update/install' : '/api/update/check', {});
+    if (result?.currentVersion) renderUpdate(result);
+    else notify('无法联系更新服务，请重试。', 'error');
+  } finally {
+    updateRequest = false;
+    if (updateState) renderUpdate(updateState);
+  }
+});
+
 let mfiLoaded = false, mfiSaving = false, savedMfiDirectory = '';
 
 function renderMfiSettings(settings) {
   savedMfiDirectory = settings.directory || '';
   el('identity').value = savedMfiDirectory;
   el('mfiStatus').textContent = savedMfiDirectory
-    ? (settings.filesPresent ? '目录已保存 · 已找到两个文件（未验证认证）' : '目录已保存，但文件缺失，请更换或清空。')
-    : '未配置 MFi 身份，可测试蓝牙连接。填写目录后保存；清空后保存可移除配置。';
+    ? (settings.valid
+        ? '离线校验通过 · 证书到期 ' + settings.expiresOn + ' · iPhone 认证尚未验证'
+        : '已保存目录校验失败：' + settings.validationMessage)
+    : '未配置 MFi 身份，可测试蓝牙连接。填写目录后保存并校验；清空后保存可移除配置。';
+  el('mfiStatus').style.color = savedMfiDirectory ? (settings.valid ? 'var(--ok)' : 'var(--bad)') : 'var(--muted)';
 }
 
 async function loadMfiSettings() {
@@ -1024,11 +1072,14 @@ async function saveMfiSettings() {
   mfiSaving = true;
   el('identity').disabled = true;
   el('saveMfiDirectory').disabled = true;
+  el('mfiStatus').textContent = '正在离线校验证书和私钥…';
+  el('mfiStatus').style.color = 'var(--muted)';
   try {
     const result = await postJson('/api/mfi-config', { directory: el('identity').value.trim() });
     if (!result?.ok) {
       const error = result?.error || '配置保存失败';
       el('mfiStatus').textContent = error + '（原配置未更改）';
+      el('mfiStatus').style.color = 'var(--bad)';
       notify(error, 'error');
       return false;
     }
@@ -1043,7 +1094,8 @@ async function saveMfiSettings() {
 
 el('saveMfiDirectory').addEventListener('click', saveMfiSettings);
 el('identity').addEventListener('input', () => {
-  el('mfiStatus').textContent = '目录已修改，点击保存或连接时自动保存。';
+  el('mfiStatus').textContent = '目录已修改，点击保存或连接时自动校验并保存。';
+  el('mfiStatus').style.color = 'var(--muted)';
 });
 el('identity').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); saveMfiSettings(); }
@@ -1344,6 +1396,8 @@ markClean();
 try { logVisible = localStorage.getItem('iap2loc.showLog') === '1'; } catch (error) { logVisible = false; }
 setLogVisible(logVisible);
 
+pollUpdate();
+setInterval(pollUpdate, 1500);
 loadMfiSettings();
 loadDevices();
 loadFavorites();

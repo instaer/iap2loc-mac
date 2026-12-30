@@ -58,11 +58,12 @@ internal sealed class WebServer : IDisposable
     private readonly byte[] _index;
     private readonly SessionManager _manager;
     private readonly FavoriteStore _favorites;
+    private readonly AppUpdater _updater;
     private readonly object _logGate = new();
     private readonly List<LogEntry> _log = new();
     private long _sequence;
 
-    public WebServer(int port, SessionManager manager, FavoriteStore favorites)
+    public WebServer(int port, SessionManager manager, FavoriteStore favorites, string configPath, Action shutdown)
     {
         _manager = manager;
         _favorites = favorites;
@@ -70,6 +71,7 @@ internal sealed class WebServer : IDisposable
         _listener = new TcpListener(IPAddress.Any, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+        _updater = new AppUpdater(Port, configPath, shutdown);
         Log.Emitted += OnLog;
     }
 
@@ -153,6 +155,18 @@ internal sealed class WebServer : IDisposable
 
                     case "/api/target" when method == "POST":
                         RespondJson(stream, ApplyTarget(body));
+                        return;
+
+                    case "/api/update/status" when method == "GET":
+                        RespondJson(stream, _updater.Snapshot());
+                        return;
+
+                    case "/api/update/check" when method == "POST":
+                        RespondJson(stream, _updater.Check());
+                        return;
+
+                    case "/api/update/install" when method == "POST":
+                        RespondJson(stream, _updater.Install());
                         return;
 
                     case "/api/mfi-config" when method == "GET":
@@ -273,9 +287,9 @@ internal sealed class WebServer : IDisposable
 
         var saved = _manager.MfiDirectory;
         var directory = string.IsNullOrWhiteSpace(payload.Identity) ? saved.Directory : payload.Identity;
-        if (string.IsNullOrWhiteSpace(payload.Identity) && saved.Directory is not null && !saved.FilesPresent)
+        if (string.IsNullOrWhiteSpace(payload.Identity) && saved.Directory is not null && !saved.Valid)
         {
-            return new { ok = false, error = "已保存的 MFi 目录缺少文件，请重新配置或清空目录。" };
+            return new { ok = false, error = "MFi 目录校验失败：" + saved.ValidationMessage + " 请重新配置或清空目录。" };
         }
 
         var request = new RunRequest

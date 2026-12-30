@@ -99,7 +99,8 @@ internal static class Program
             config);
         var favorites = new FavoriteStore(config);
 
-        using var server = new WebServer(port, manager, favorites);
+        using var stop = new ManualResetEventSlim();
+        using var server = new WebServer(port, manager, favorites, config.FilePath, () => stop.Set());
         server.Start();
 
         if (openBrowser)
@@ -108,7 +109,6 @@ internal static class Program
         }
 
         Log.Info("控制页面已就绪，Ctrl+C 退出");
-        var stop = new ManualResetEventSlim();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
             eventArgs.Cancel = true;

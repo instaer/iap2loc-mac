@@ -141,7 +141,7 @@ internal sealed class AppConfig
     {
         lock (_gate)
         {
-            return new MfiDirectoryState(MfiIdentityDirectory, HasMfiFiles(MfiIdentityDirectory));
+            return InspectMfiDirectory(MfiIdentityDirectory);
         }
     }
 
@@ -161,9 +161,11 @@ internal sealed class AppConfig
                 throw new ArgumentException("请输入 Mac 上的绝对目录路径（支持 ~/）。");
 
             normalized = Path.GetFullPath(input);
-            if (!HasMfiFiles(normalized))
-                throw new ArgumentException("目录中需要同时存在 certificate.p7b 和 identity.pk8。");
         }
+
+        var checkedState = InspectMfiDirectory(normalized);
+        if (normalized is not null && !checkedState.Valid)
+            throw new ArgumentException(checkedState.ValidationMessage);
 
         lock (_gate)
         {
@@ -175,16 +177,17 @@ internal sealed class AppConfig
                 throw new InvalidOperationException("无法保存本地配置，请检查配置目录权限。");
             }
 
-            return new MfiDirectoryState(normalized, HasMfiFiles(normalized));
+            return checkedState;
         }
     }
 
-    private static bool HasMfiFiles(string? directory) =>
-        !string.IsNullOrWhiteSpace(directory) &&
-        File.Exists(Path.Combine(directory, "certificate.p7b")) &&
-        File.Exists(Path.Combine(directory, "identity.pk8"));
+    private static MfiDirectoryState InspectMfiDirectory(string? directory)
+    {
+        var result = MfiIdentityValidation.Check(directory);
+        return new MfiDirectoryState(directory, result.FilesPresent, result.Valid, result.Message, result.ExpiresOn);
+    }
 
-    public sealed record MfiDirectoryState(string? Directory, bool FilesPresent);
+    public sealed record MfiDirectoryState(string? Directory, bool FilesPresent, bool Valid, string ValidationMessage, string? ExpiresOn);
 
     public IReadOnlyList<Favorite> FavoritesSnapshot()
     {

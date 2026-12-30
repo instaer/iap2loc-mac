@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Iap2Loc.Protocol;
+using Iap2Loc.Engine;
 using Iap2Loc.Transport;
 
 // Headless checks for the protocol layer. The repository has no test framework on purpose: CI only
@@ -153,6 +154,16 @@ finally
 {
     if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true);
 }
+
+// ---- Release checksum parsing --------------------------------------------------------------
+var expectedHash = new string('a', 64);
+Check("updater selects only the matching DMG checksum",
+    AppUpdater.ReadChecksum(new string('b', 64) + "  another.dmg\n" + expectedHash + " *iap2loc-mac-arm64.dmg\n",
+        "iap2loc-mac-arm64.dmg") == expectedHash);
+bool missingChecksum = false;
+try { AppUpdater.ReadChecksum(expectedHash + "  another.dmg\n", "iap2loc-mac-arm64.dmg"); }
+catch (InvalidOperationException) { missingChecksum = true; }
+Check("updater rejects a release without the matching checksum", missingChecksum);
 
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? "all protocol checks passed" : $"{failures} check(s) failed");

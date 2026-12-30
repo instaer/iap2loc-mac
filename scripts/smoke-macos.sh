@@ -120,7 +120,7 @@ grep -qi html "$HTML"
 curl --silent --show-error --fail --max-time 5 "http://127.0.0.1:$PORT/api/state" -o "$STATE"
 python3 -m json.tool "$STATE" > /dev/null
 
-# Exercise path persistence with empty placeholder files, never real credentials.
+# Exercise offline validation and path persistence with synthetic, non-MFi credentials.
 grep -q 'id="saveMfiDirectory"' "$HTML"
 mfi_get() { curl --silent --show-error --fail --max-time 5 "$BASE/api/mfi-config"; }
 mfi_save() {
@@ -129,12 +129,26 @@ mfi_save() {
       --data-binary @- "$BASE/api/mfi-config"
 }
 assert_mfi() {
-  python3 -c 'import json,sys; r=json.load(sys.stdin); r=r.get("settings",r); assert r["directory"] == (sys.argv[1] or None),r; assert r["filesPresent"] == (sys.argv[2]=="true"),r' "$1" "$2"
+  python3 -c 'import json,sys; r=json.load(sys.stdin); r=r.get("settings",r); assert r["directory"] == (sys.argv[1] or None),r; assert r["filesPresent"] == (sys.argv[2]=="true"),r; assert r["valid"] == (sys.argv[2]=="true"),r' "$1" "$2"
 }
 A="$CONFIG_DIR/identity first"
 B="$CONFIG_DIR/identity second"
-mkdir -p "$A" "$B"
-touch "$A/certificate.p7b" "$A/identity.pk8" "$B/certificate.p7b" "$B/identity.pk8"
+make_fixture() {
+  mkdir -p "$1"
+  openssl ecparam -name prime256v1 -genkey -noout -out "$1/key.pem"
+  openssl pkcs8 -topk8 -nocrypt -in "$1/key.pem" -outform DER -out "$1/identity.pk8"
+  openssl req -new -x509 -key "$1/key.pem" -subj /CN=CI-Only -days 2 -out "$1/cert.pem"
+  openssl crl2pkcs7 -nocrl -certfile "$1/cert.pem" -outform DER -out "$1/certificate.p7b"
+  rm "$1/key.pem" "$1/cert.pem"
+}
+make_fixture "$A"
+make_fixture "$B"
+BAD="$CONFIG_DIR/invalid"
+MISMATCH="$CONFIG_DIR/mismatch"
+mkdir -p "$BAD" "$MISMATCH"
+touch "$BAD/certificate.p7b" "$BAD/identity.pk8"
+cp "$A/identity.pk8" "$MISMATCH/identity.pk8"
+cp "$B/certificate.p7b" "$MISMATCH/certificate.p7b"
 
 mfi_get | assert_mfi "" false
 mfi_save "$A" | assert_mfi "$A" true
@@ -143,8 +157,10 @@ stop_server
 start_server
 mfi_get | assert_mfi "$A" true
 
-mfi_save "$CONFIG_DIR/missing" | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"] is False'
-mfi_get | assert_mfi "$A" true
+for invalid in "$CONFIG_DIR/missing" "$BAD" "$MISMATCH"; do
+  mfi_save "$invalid" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["ok"] is False,r'
+  mfi_get | assert_mfi "$A" true
+done
 mfi_save "$B" | assert_mfi "$B" true
 stop_server
 start_server
@@ -160,4 +176,11 @@ mfi_save "" | assert_mfi "" false
 stop_server
 start_server
 mfi_get | assert_mfi "" false
-echo "PASS: $ARCH DMG hashes, mount, signatures, architecture, CLI, LAN listener, web/API and MFi directory save, restart, replace, missing files and clear."
+# The release check/install endpoints are present; no network or real app replacement in CI.
+grep -q 'id="updateApp"' "$HTML"
+expected_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+curl --silent --show-error --fail --max-time 5 "$BASE/api/update/status" |
+  python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["currentVersion"] == sys.argv[1] and r["phase"]=="idle" and not r["canUpdate"],r' "$expected_version"
+curl --silent --show-error --fail --max-time 5 -H 'Content-Type: application/json' -d '{}' "$BASE/api/update/install" |
+  python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["phase"]=="error" and not r["canUpdate"],r'
+echo "PASS: $ARCH DMG, signatures, LAN web/API, offline validation, MFi persistence, updater status and install guard."
